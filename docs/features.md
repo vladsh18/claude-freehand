@@ -24,7 +24,7 @@ claude-freehand
 | A session in this folder | `claude-freehand` |
 | A task run to the end without you | `claude-freehand -p "Fix the failing test in tests/test_cart.py"` |
 | The same, with a time the model counts down to | `claude-freehand --deadline 11:00 -p "…"` (or `--max-minutes 30`) |
-| The same, with your check run on the finished work | `claude-freehand --done "make test" -p "…"`: a failure goes back to the session, 3 times at most |
+| The same, with your check run on the finished work | `claude-freehand --done "make test" -p "…"`: a failure goes back to the session, 3 times at most; one the session never heard of (the run was stopped first) is told when the session is resumed with `-p` |
 | What earlier sessions in this repository found | `claude-freehand --history rounding ledger`: their messages holding all the words, newest first, with file and line |
 | The last session here, continued | `claude-freehand -c` |
 | What the last turn changed, put back | `claude-freehand undo` (in a session: `! claude-freehand undo`) |

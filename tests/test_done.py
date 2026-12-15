@@ -83,6 +83,65 @@ class Done(Sandbox):
         self.assertNotIn("done", self.summary())
 
 
+class Kept(Done):
+    """Each run of the check is recorded with the lines that went, or would have gone, back to the session, and whether
+    they did; a run stopped during the check still records it, and resuming the session later tells it."""
+
+    def records(self):
+        (log,) = [d for d in runs(self.home).iterdir() if (d / "done.jsonl").exists()]
+        return [json.loads(x) for x in (log / "done.jsonl").read_text().splitlines()]
+
+    def test_the_output_and_whether_it_went_back(self):
+        self.launch("-p", "x", "--done", "test -f ok.txt || { echo 'ok.txt is missing'; exit 4; }",
+                    env={"STUB_FIX": "1"})
+        failed, passed = self.records()
+        self.assertEqual((failed["exit"], failed["output"], failed["delivered"]), (4, "ok.txt is missing", True))
+        self.assertEqual((passed["exit"], passed["output"]), (0, ""))
+        self.assertNotIn("delivered", passed)
+
+    def test_the_last_failure_after_the_last_try_never_went_back(self):
+        self.launch("-p", "x", "--done", "seq 100; exit 2", "--done-tries", "1")
+        first, last = self.records()
+        self.assertEqual((first["delivered"], last["delivered"]), (True, False))
+        self.assertEqual(last["output"].splitlines(), [str(n) for n in range(41, 101)])      # the tail it sends
+
+    def stopped_in_the_check(self):
+        """A run whose check is still running when the launcher gets TERM: what the launcher did, and its session."""
+        self.write_exe("claude", RECORDING)
+        self.link("claude-freehand")
+        check = "kill -TERM $CLAUDE_FREEHAND_LAUNCHER_PID; sleep 1; echo 'the fixture is broken'; exit 3"
+        proc = subprocess.run([str(self.bin / "claude-freehand"), "-p", "x", "--done", check], env=self.env,
+                              cwd=self.tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        calls = [json.loads(x) for x in (self.tmp / "claude-call.jsonl").read_text().splitlines()]
+        return proc, calls, check
+
+    def test_a_signal_during_the_check_still_records_it(self):
+        proc, calls, check = self.stopped_in_the_check()
+        self.assertEqual((proc.returncode, len(calls)), (143, 1), proc.stderr)
+        (record,) = self.records()
+        self.assertEqual((record["command"], record["exit"], record["output"], record["delivered"]),
+                         (check, 3, "the fixture is broken", False))
+        self.assertEqual(self.summary()["done"]["exits"], [3])
+
+    def test_resuming_the_session_tells_it_once(self):
+        _, calls, check = self.stopped_in_the_check()
+        session = calls[0][calls[0].index("--session-id") + 1]
+        _, calls = self.launch("--resume", session, "-p", "go on")
+        task = calls[0][calls[0].index("-p") + 1]
+        self.assertTrue(task.startswith("go on\n\nAfter this session last ended, the framework ran "
+                                        f"`{check}` in {self.tmp.resolve()}: it exited 3 after 0m "), task)
+        self.assertIn("s. That result has not been in this conversation before. The last lines", task)
+        self.assertTrue(task.endswith("The last lines of its output:\n\n```\nthe fixture is broken\n```"), task)
+        _, calls = self.launch("--resume", session, "-p", "go on")       # the run that told it is now the last
+        self.assertEqual(calls[0][calls[0].index("-p") + 1], "go on")
+
+    def test_not_when_it_heard_or_passed(self):
+        _, calls = self.launch("-p", "x", "--done", "test -f ok.txt || exit 4", env={"STUB_FIX": "1"})
+        session = calls[0][calls[0].index("--session-id") + 1]
+        _, calls = self.launch("--resume", session, "-p", "go on")
+        self.assertEqual(calls[0][calls[0].index("-p") + 1], "go on")
+
+
 class Report(Sandbox):
     def test_a_problem_reaches_the_summary_and_the_person(self):
         self.link("claude-freehand")

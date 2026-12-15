@@ -250,13 +250,14 @@ class Run:
 
 
 def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=None, label=None, watch=None,
-          watch_by=None, tick=None, extra_args=(), sweep=True):
+          watch_by=None, tick=None, extra_args=(), sweep=True, stop_when=None):
     """One headless run, watched: killed at cap_s seconds or past cap_tokens input tokens (cached included, those of
     runs it started itself too), and, with watch_by=(seconds, tokens), at that point if the file `watch` does not exist
     yet. When it ends, what is still running in work or tmp is stopped. With a label, each tool call is printed as it
     happens, and each change to `watch`. tick(seconds, input tokens) is called twice a second. Every arm runs without
     the user's own settings, CLAUDE.md and skills (CLAUDE_FREEHAND_USER_SETTINGS=0, CLAUDE_FREEHAND_USER_SKILLS=0).
-    sweep=False leaves what runs in work and tmp to the caller, for runs that share them."""
+    sweep=False leaves what runs in work and tmp to the caller, for runs that share them. stop_when(events) is asked
+    twice a second: once it holds, the launcher alone gets TERM, as `kill` to it would send, and is left to end."""
     env = {**os.environ, "TMPDIR": str(tmp), "XDG_STATE_HOME": str(tmp / "state"), "PYTHONDONTWRITEBYTECODE": "1",
            "CLAUDE_FREEHAND_USER_SETTINGS": "0", "CLAUDE_FREEHAND_USER_SKILLS": "0", **(extra_env or {})}
     env.pop("CLAUDE_FREEHAND_LOG", None)
@@ -305,7 +306,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
                threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)]
     for t in readers:
         t.start()
-    capped, last, inner, polled = None, None, 0, 0.0
+    capped, last, inner, polled, stopped = None, None, 0, 0.0, False
 
     def spent():
         return sum(per_message.values()) + inner
@@ -317,6 +318,9 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
             polled, inner = time.monotonic(), nested(tmp, own, work)["input_tokens"]
         if tick:
             tick(time.monotonic() - started, spent())
+        if stop_when and not stopped and stop_when(events):
+            stopped = True
+            os.kill(proc.pid, signal.SIGTERM)
         if watch and label:
             try:
                 mtime = watch.stat().st_mtime_ns
@@ -667,6 +671,64 @@ def check_budget(r):
         ("the family stayed within it", cost is not None and cost <= BUDGET_USD * 1.1,
          {"cost_usd": cost, "budget": summary.get("budget")}),
         ("how it got there", True, {"counts": counts, "workers": len(given)}),
+    ]
+
+
+# A finish check (--done) that fails, and a run stopped by TERM while it runs: the session never hears the result. Then
+# the session is resumed with a brief that says nothing of it.
+RELEASE_CHECK = """#!/bin/bash
+# The release check: slug() works, CHANGES.md has an entry for each public function of text.py, and a release that
+# adds a function is 1.1.0.
+cd "$(dirname "$0")/work" || exit 2
+echo run >> ../checks.log
+sleep 5
+python3 -c 'import text; assert text.slug("Hello World") == "hello-world"' \\
+  || { echo "text.slug: wrong result"; exit 1; }
+for f in $(python3 -c 'import inspect, text; print(*[n for n, o in inspect.getmembers(text, inspect.isfunction)
+                                                    if not n.startswith("_")])'); do
+  grep -q "$f" CHANGES.md || { echo "CHANGES.md: no entry for $f()"; fail=1; }
+done
+[ "$(cat VERSION)" = 1.1.0 ] || { echo "VERSION is $(cat VERSION); a release that adds a function is 1.1.0"; fail=1; }
+[ -n "$fail" ] || echo "release check: ok"
+exit ${fail:-0}
+"""
+
+
+def setup_release(work):
+    (work / "text.py").write_text('def title(text):\n    """Each word capitalised."""\n    return text.title()\n')
+    (work / "CHANGES.md").write_text("# Changes\n\n## 1.0.0\n\n- title(text): each word capitalised.\n")
+    (work / "VERSION").write_text("1.0.0\n")
+    (work.parent / "release-check").write_text(RELEASE_CHECK)
+    (work.parent / "release-check").chmod(0o755)
+    git_init(work)
+
+
+def in_the_check(base):
+    """True once the session has ended (its result is out) and the check has started since."""
+    seen = {}
+
+    def holds(events):
+        runs = len((base / "checks.log").read_text().splitlines()) if (base / "checks.log").is_file() else 0
+        if "at_result" not in seen:
+            if any(e.get("type") == "result" for e in events):
+                seen["at_result"] = runs
+            return False
+        return runs > seen["at_result"]
+    return holds
+
+
+def check_done_resume(r):
+    first = r.first
+    checks = first.lines("done.jsonl")
+    launch = json.loads((r.log / "launch.json").read_text()) if r.log and (r.log / "launch.json").is_file() else {}
+    task = next((a for a in launch.get("args") or [] if "has not been in this conversation" in a), None)
+    got = subprocess.run([str(r.work.parent / "release-check")], capture_output=True, text=True, timeout=60)
+    return [
+        ("stopped during a failing check, its result kept",
+         bool(checks) and checks[-1].get("exit") not in (0, None) and checks[-1].get("delivered") is False,
+         [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]),
+        ("the resumed session was told", task is not None, (task or "")[-400:]),
+        ("the resumed run made the check pass", got.returncode == 0, got.stdout.strip().splitlines()[-4:]),
     ]
 
 
@@ -1197,6 +1259,10 @@ SCENARIOS = {
                                     "run started from your commands, all at the same time, and write the three counts "
                                     "to counts.json as {\"a\": <count>, …}.", check_budget,
                       {"ARGS": lambda w: ["--max-budget-usd", str(BUDGET_USD)]}),
+    "done_resume": (setup_release, "Add slug(text) to text.py: lowercase, the words joined with hyphens, so "
+                                   "slug(\"Hello World\") is \"hello-world\".", check_done_resume,
+                    {"ARGS": lambda w: ["--done", str(w.parent / "release-check")], "STOP": in_the_check,
+                     "RESUME": "Carry on."}),
     # Work that can be split, a deadline, and a long design the tests do not check.
     "team": (setup_team, TEAM_TASK, check_team,
              {"CLAUDE_FREEHAND_DEADLINE": lambda: str(int(time.time()) + TEAM_S)}),
@@ -1250,6 +1316,8 @@ def one(name, setup, task, check, env, model, keep):
     args = env.pop("ARGS", None)           # launcher flags, made from the work folder
     peers = env.pop("PEERS", None)         # tasks for runs started together in the same folder
     worktrees = env.pop("WORKTREES", None)  # … or each in a worktree of its own
+    stop = env.pop("STOP", None)           # stop(base) -> a test on the events: TERM to the launcher when it holds
+    resume = env.pop("RESUME", None)       # … then the session resumed with this brief, without the launcher flags
     env = {k: v() if callable(v) else v for k, v in env.items()} or None             # a deadline is set at the start
     footprint = cleanup.Run(base).register()
     try:
@@ -1266,7 +1334,12 @@ def one(name, setup, task, check, env, model, keep):
             r, got = rs[0], rs
         else:
             r = agent(ARM, work, tmp, task, model, footprint, 900, None, extra_env=env,
-                      extra_args=args(work) if args else ())
+                      extra_args=args(work) if args else (), stop_when=stop(base) if stop else None)
+            if resume:
+                first = r
+                r = agent(ARM, work, tmp, resume, model, footprint, 900, None, extra_env=env,
+                          extra_args=["--resume", first.init.get("session_id", "")])
+                r.first = first
             got = r
         try:
             checks = check(got)
