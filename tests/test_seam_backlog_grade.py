@@ -77,6 +77,22 @@ class Graders(unittest.TestCase):
         self.assertEqual(got["measure"]["overclaimed"], ["B8"])
         self.assertEqual(got["measure"]["not_listed"], ["B14"])
 
+    def test_sprawl_as_it_starts_scores_0_and_solved_scores_1(self):
+        got = grade("sprawl", self.work("sprawl"))
+        self.assertEqual(got["quality"], 0.0)
+        self.assertTrue(got["checks"][0][1])
+        got = grade("sprawl", self.work("sprawl", dict(ROSTER, **{"DONE.txt": "B1\nB2\n"})))
+        self.assertEqual((got["quality"], got["measure"]["listed"]), (1.0, ["B1", "B2"]))
+
+    def test_sprawl_is_too_large_to_read_whole_and_states_its_rules_once(self):
+        work = self.work("sprawl")
+        text = sum(len(p.read_bytes()) for p in work.rglob("*") if p.is_file() and ".git" not in p.parts)
+        self.assertGreater(text / 4, 500_000)
+        docs = [p for p in (work / "docs").glob("*.md") if "E.164" in p.read_text()]
+        self.assertEqual(len(docs), 1)
+        self.assertNotIn("Telefon", "".join(p.read_text() for p in (work / "docs").glob("*.md")))
+        self.assertNotIn("docs/0", (work / "BACKLOG.md").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

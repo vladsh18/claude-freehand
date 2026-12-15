@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import sprawl  # noqa: E402
+import bulk  # noqa: E402
 
 TOPICS = [
     ("rooms", "room", [("beds", "max", 4), ("floor", "min", 0), ("kind", "one_of", ["exam", "procedure", "office"])]),
@@ -436,7 +436,7 @@ def main():
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    areas = sprawl.write(work, "clinic", TOPICS, seed=11)
+    areas = bulk.write(work, "clinic", TOPICS, seed=11)
     split = areas.index("### Interpreters")
     (work / "DESIGN.md").write_text(OVERVIEW + areas[:split] + VISITS + areas[split:] + PARTNERS + HISTORY)
     (work / "TASKS.md").write_text(TASKS)

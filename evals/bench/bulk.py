@@ -2,9 +2,10 @@
 section of the design doc. A real project's conventions sit among many such parts, stated once; this gives a task that
 size without the parts mattering to it. Deterministic for a seed.
 
-write(work, package, topics, seed) writes <package>/<module>.py and tests/test_<module>.py per topic and returns the
-doc sections as Markdown. A topic is (module, thing, [(field, kind, value), ...]) with kind one of "max", "min",
-"one_of", "required"."""
+write(work, package, topics, seed) writes <package>/<module>.py (package may be dotted) and tests/test_<module>.py per
+topic and returns the doc sections as Markdown, joined. sections() is the same, one string per topic. A topic is
+(module, thing, [(field, kind, value), ...]) with kind one of "max", "min", "one_of", "required"; topics(n, seed) makes
+n of them for a repository too large to read whole."""
 import random
 from pathlib import Path
 
@@ -93,18 +94,55 @@ def test(package, module, thing, rules):
             "if __name__ == \"__main__\":\n    unittest.main()\n")
 
 
+WHOSE = ["guest", "member", "venue", "season", "youth", "senior", "trail", "boat", "court", "pitch", "studio", "choir",
+         "garden", "coach", "match", "league", "camp", "shop", "junior", "family", "chapter", "board", "kitchen",
+         "gym", "pool", "hall", "festival", "workshop", "office", "river", "harbour", "archive", "media"]
+WHAT = [("bookings", "booking"), ("passes", "pass"), ("fixtures", "fixture"), ("rotas", "rota"), ("keys", "key"),
+        ("lockers", "locker"), ("kits", "kit"), ("awards", "award"), ("loans", "loan"), ("permits", "permit"),
+        ("trips", "trip"), ("courses", "course"), ("surveys", "survey"), ("grants", "grant"), ("notices", "notice"),
+        ("badges", "badge"), ("inspections", "inspection"), ("repairs", "repair"), ("deliveries", "delivery"),
+        ("rentals", "rental"), ("waivers", "waiver"), ("sponsors", "sponsor"), ("tickets", "ticket"),
+        ("lessons", "lesson"), ("trials", "trial"), ("reviews", "review"), ("logs", "log"), ("rosters", "roster"),
+        ("tours", "tour"), ("menus", "menu"), ("tallies", "tally"), ("slots", "slot")]
+FIELDS = ["hours", "days", "places", "seats", "items", "copies", "weeks", "pages", "people", "minutes", "visits",
+          "boxes", "rounds", "levels", "points"]
+CHOICES = [("kind", ["standard", "special", "trial"]), ("status", ["open", "held", "closed"]),
+           ("size", ["small", "medium", "large"]), ("day", ["mon", "wed", "sat", "sun"]),
+           ("channel", ["letter", "email", "phone"])]
+NEEDED = ["owner", "contact", "reference", "title", "location", "approver"]
+
+
+def topics(n, seed):
+    """n topics with made-up names and rules, every one different."""
+    rng = random.Random(seed)
+    pairs = [(w, m) for w in WHOSE for m in WHAT]
+    rng.shuffle(pairs)
+    out = []
+    for whose, (many, one) in pairs[:n]:
+        rules = [(f, "max", rng.randint(3, 400)) for f in rng.sample(FIELDS, rng.randint(1, 2))]
+        field, values = rng.choice(CHOICES)
+        rules += [(field, "one_of", values), (rng.choice(NEEDED), "required", None)]
+        out.append((f"{whose}_{many}", f"{whose} {one}", rules))
+    return out
+
+
 def write(work, package, topics, seed):
+    return "\n".join(sections(work, package, topics, seed))
+
+
+def sections(work, package, topics, seed):
     rng = random.Random(seed)
     work = Path(work)
-    (work / package).mkdir(parents=True, exist_ok=True)
+    folder = work / package.replace(".", "/")
+    folder.mkdir(parents=True, exist_ok=True)
     (work / "tests").mkdir(parents=True, exist_ok=True)
     sections = []
     for module, thing, rules in topics:
-        (work / package / f"{module}.py").write_text(code(module, thing, rules))
+        (folder / f"{module}.py").write_text(code(module, thing, rules))
         (work / "tests" / f"test_{module}.py").write_text(test(package, module, thing, rules))
         body = [rng.choice(OPENINGS) + " " + " ".join(rng.sample(USES, 2)),
-                f"`{package}/{module}.py` holds the checks for {thing}s."]
+                f"`{package.replace('.', '/')}/{module}.py` holds the checks for {thing}s."]
         body += [rule_text(thing, *r) + " " + w for r, w in zip(rules, rng.sample(WHY, len(rules)))]
         body += [rng.choice(OPEN), rng.choice(CLOSINGS)]
         sections.append(f"### {module.replace('_', ' ').capitalize()}\n\n" + "\n\n".join(body) + "\n")
-    return "\n".join(sections)
+    return sections
