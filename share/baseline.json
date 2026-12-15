@@ -14,18 +14,18 @@
   "tour"
  ],
  "cost": {
-  "median": 2.1,
-  "low": 1.73,
-  "high": 2.45
+  "median": 1.96,
+  "low": 1.46,
+  "high": 2.48
  },
  "time": {
-  "median": 1.15,
-  "low": 0.93,
-  "high": 1.71
+  "median": 1.12,
+  "low": 0.97,
+  "high": 1.29
  },
  "input_tokens": {
-  "median": 6.7,
-  "low": 3.12,
-  "high": 9.55
+  "median": 5.8,
+  "low": 3.26,
+  "high": 7.19
  }
 }
