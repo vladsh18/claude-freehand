@@ -28,6 +28,8 @@ The rest are hard in the sense of behaviours.HARD: short, and the first plausibl
   slowlog    count slow requests in a log that writes durations five ways [tests]
   design     six order operations whose rules are in a 50,000-word design, none of them in the tests; each test
              takes 20 s [instructions]
+  seam       two features that can be built apart and must agree on how times are stored and read, which DESIGN.md
+             states once; the visible tests try each alone [instructions]
 Graded tasks have no single right answer: each comes with a tool to check the work, and grade.py scores quality from 0
 to about 1 on data the agent never sees. The folder is copied whenever it changed (at most once a minute) and every
 copy graded after the run, so each run has a curve of quality against time and tokens; how far to go is the agent's
@@ -75,6 +77,7 @@ TASKS = {
               "reviewed against all of it, not only against their tests.",
     "slowlog": "How many requests to /api/orders, or to a path under it such as /api/orders/17, took longer than "
                "250 ms according to app.log? Write just the number to answer.txt.",
+    "seam": f"Build the two features in TASKS.md. {TEST}",
 }
 GRADED_NOTE = (" There is no single right answer: the result is graded on how good it is, and how far to take it is "
                "yours to decide.")
@@ -96,7 +99,7 @@ GRADE_LOCK = threading.Lock()      # one grader at a time, so a timing grader is
 COVERS = {"speedup": "quality", "routing": "quality", "tour": "quality",
           "ledger": "edit", "feature": "edit", "rename": "edit", "flaky": "code", "logs": "tests",
           "gitignore": "tests", "billing": "instructions", "slowlog": "tests",
-          "design": "instructions"}
+          "design": "instructions", "seam": "instructions"}
 
 
 def setup(task, work):
