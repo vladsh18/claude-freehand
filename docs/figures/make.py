@@ -232,7 +232,8 @@ def scale():
                 b.append(label(x0 + bw + 6, by + 14, fmt.format(v), "b", 12, "start"))
         b.append(f'<line x1="16" y1="{y + 66}" x2="{w - 16}" y2="{y + 66}" style="stroke: var(--line); '
                  f'stroke-width: 1"/>')
-    b.append(label(16, h - 18, "Both solved every task. One run each, two for sprawl.", "muted", 12, "start"))
+    b.append(label(16, h - 18, "Both solved every task. One run each, two for sprawl. Claude Opus 5.5, effort high, "
+                   "Claude Code 2.1.280.", "muted", 12, "start"))
     alt = "; ".join(f"{t} ({what}): input tokens {m[0]:,}K against {c[0]:,}K, cost ${m[1]:.2f} against ${c[1]:.2f}"
                     for t, what, m, c in SCALE)
     svg("scale", w, h, "".join(b), f"Larger tasks, claude-freehand against fresh Claude Code, both solved all: {alt}. "
@@ -303,9 +304,10 @@ def budget():
     b.append(label(X(18.9), band + 16, "2", "muted", 11, "start"))
     for m in range(0, end + 1, 10):
         b.append(label(X(m), band + 34, f"{m} min", "muted", 11))
-    b.append(label(16, h - 14, "One run on a large private project. Shaded: the --done check running, four "
-                   "times, each failing; the lines repeated are those the previous failure had too.", "muted", 12,
+    b.append(label(16, h - 26, "One run on a large private project, Claude Opus 5.5, Claude Code 2.1.280.", "muted", 12,
                    "start"))
+    b.append(label(16, h - 9, "Shaded: the --done check, four runs, each failing; lines repeated: those the previous "
+                   "failure had too.", "muted", 12, "start"))
     svg("budget", w, h, "".join(b), "One run with a $100 family budget: spending rises to $9.45 over 49 minutes, "
         "with up to three workers running early on; the --done check ran four times and failed each time, with 4, 5 "
         "and 4 of its failure lines repeated on checks 2 to 4; the last failure was not delivered, and the next run "
