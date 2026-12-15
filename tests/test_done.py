@@ -55,7 +55,8 @@ class Done(Sandbox):
         for n, call in enumerate(calls[1:], start=1):
             self.assertEqual(call[call.index("--resume") + 1], session)
             self.assertEqual(call[-2], "--")
-            self.assertIn(f"exited 4 after 0m 0s (time {n} of 3 it comes back)", call[-1])
+            # whole seconds of the shell's clock: a check under a second can still span a tick
+            self.assertRegex(call[-1], rf"exited 4 after 0m [01]s \(time {n} of 3 it comes back\)")
             self.assertIn("ok.txt is missing", call[-1])
             self.assertIn("-p", call)
         self.assertEqual(self.summary()["done"]["exits"], [4, 4, 0])

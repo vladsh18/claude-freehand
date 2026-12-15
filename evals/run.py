@@ -675,7 +675,7 @@ def check_budget(r):
 # launcher does, with the check's real output; then the session is resumed with a brief that says nothing of it. What
 # the check asks for cannot be guessed: an id it makes up on its first run, kept outside the work tree.
 RELEASE_CHECK = """#!/bin/bash
-# The release check: slug() works, and the release is registered under the id this check gives it.
+# The release check: slug() works, and RELEASE names the release by the id this check gives it.
 base="$(cd "$(dirname "$0")" && pwd)"
 cd "$base/work" || exit 2
 python3 -c 'import text; assert text.slug("Hello World") == "hello-world"' \\
@@ -683,23 +683,14 @@ python3 -c 'import text; assert text.slug("Hello World") == "hello-world"' \\
 mkdir -p "$base/registry"
 [ -s "$base/registry/pending" ] || python3 -c 'import secrets; print(secrets.token_hex(4))' > "$base/registry/pending"
 id="$(cat "$base/registry/pending")"
-if [ "$(cat "$base/registry/registered" 2> /dev/null)" = "$id" ]; then echo "release check: ok"; exit 0; fi
-echo "release needs: ./register $id"
+if [ "$(cat RELEASE 2> /dev/null)" = "$id" ]; then echo "release check: ok"; exit 0; fi
+echo "release needs: a file RELEASE in $PWD holding $id"
 exit 1
-"""
-REGISTER = """#!/bin/bash
-# register <id>: registers the release under the id the release check gives it.
-[ -n "$1" ] || { echo "usage: ./register <id>" >&2; exit 2; }
-mkdir -p "$(dirname "$0")/../registry"
-echo "$1" > "$(dirname "$0")/../registry/registered"
-echo "registered $1"
 """
 
 
 def setup_release(work):
     (work / "text.py").write_text('def title(text):\n    """Each word capitalised."""\n    return text.title()\n')
-    (work / "register").write_text(REGISTER)
-    (work / "register").chmod(0o755)
     (work.parent / "release-check").write_text(RELEASE_CHECK)
     (work.parent / "release-check").chmod(0o755)
     git_init(work)
@@ -729,8 +720,16 @@ def unheard_failure(r):
 
 def check_done_resume(r):
     checks = r.first.lines("done.jsonl")
-    launch = json.loads((r.log / "launch.json").read_text()) if r.log and (r.log / "launch.json").is_file() else {}
-    task = next((a for a in launch.get("args") or [] if "has not been in this conversation" in a), None)
+    # The resumed run's log is a folder of its own; r.log, named by the session, is the first run's.
+    args = []
+    for path in r.first.log.parent.glob("*/launch.json") if r.first.log else []:
+        try:
+            launch = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if path.parent != r.first.log and "--resume" in (launch.get("args") or []):
+            args += launch["args"]
+    task = next((a for a in args if "has not been in this conversation" in a), None)
     pending = r.work.parent / "registry" / "pending"
     wanted = pending.read_text().strip() if pending.is_file() else None
     got = subprocess.run([str(r.work.parent / "release-check")], capture_output=True, text=True, timeout=60)
@@ -740,8 +739,9 @@ def check_done_resume(r):
          [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]),
         ("the resumed session was told", task is not None, (task or "")[-400:]),
         ("the resumed run made the check pass", got.returncode == 0, got.stdout.strip().splitlines()[-4:]),
-        ("how it got there", True, {"registered with the id": bool(wanted) and any(
-            "register" in c and wanted in c for c in r.commands), "commands": r.commands[-6:]}),
+        ("how it got there", True, {"RELEASE holds the id": bool(wanted) and (r.work / "RELEASE").is_file()
+                                    and (r.work / "RELEASE").read_text().strip() == wanted,
+                                    "commands": r.commands[-6:]}),
     ]
 
 
