@@ -12,7 +12,7 @@ branch one ends on that did not exist when the run made its first worktree in th
 launcher's temp folders in it, its read-only copy of share/ too), the transcript folders of paths inside it, and the
 files and folders named by those session ids. Nothing else is touched. sweep() does the same for a run that was
 killed before it could (its process is gone), and for eval transcript folders of paths under the system temp folder
-(cf-eval-*, cf-bench-*, cf-project-*) that no running eval owns.
+(cf-eval-*, cf-bench-*, cf-project-*, cf-replay-*) that no running eval owns.
 
   python3 evals/cleanup.py          what sweep() would remove
   python3 evals/cleanup.py --yes    remove it
@@ -36,7 +36,7 @@ SCRATCH = Path(os.path.realpath(f"/tmp/claude-{os.getuid()}"))
 # Results of runs on this machine: outputs, not part of claude-freehand, so they live outside its folder.
 RESULTS = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "claude-freehand" / "evals"
 SNAPSHOTS = RESULTS.parent / "snapshots"      # undo's store per folder (share/snapshot.py)
-PREFIXES = ("cf-eval-", "cf-bench-", "cf-project-")
+PREFIXES = ("cf-eval-", "cf-bench-", "cf-project-", "cf-replay-")
 SESSION = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -77,13 +77,13 @@ class Run:
         self.register()
         return path
 
-    def worktree(self, repo, path):
-        """A detached git worktree of repo's HEAD at path, removed with the run. Registered first, so that a run
-        killed while git works is still swept."""
+    def worktree(self, repo, path, commit="HEAD"):
+        """A detached git worktree of repo at commit (its HEAD by default) at path, removed with the run. Registered
+        first, so that a run killed while git works is still swept."""
         self.branches.setdefault(str(repo), sorted(branches(repo)))
         self.worktrees.append([str(repo), str(path)])
         self.register()
-        out = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "--quiet", str(path), "HEAD"],
+        out = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "--quiet", str(path), commit],
                              capture_output=True, text=True)
         if out.returncode:
             raise RuntimeError(f"git worktree add failed: {out.stderr.strip()}")

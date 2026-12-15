@@ -246,6 +246,24 @@ tests are in `evals/behaviours.py`.
    status and every ref, or the run fails. `python3 evals/cleanup.py` finds what a killed run left, and leaves alone
    what a running eval owns.
 
+### Replaying your own tasks
+
+`python3 evals/replay.py --cases cases.jsonl` reruns tasks your project has really had, on every arm, and checks each
+with a probe you wrote, which the agent never sees. A case is a line of JSON:
+
+```json
+{"id": "export-dates", "repo": "/path/to/repo", "commit": "3f2c1e0", "brief": "the task as it was given",
+ "probe": "python3 /outside/the/repo/check_export.py", "setup": "optional command", "cap_minutes": 20}
+```
+
+`commit` is where the work started, such as the parent of the commit that made the change. The probe is a shell command
+run in the work tree when the agent stops (exit 0 passes); keep it, and any file it runs, outside the repository (replay refuses a
+cases file inside one). A probe that tries the change on real-shaped data catches what the run's own tests,
+written with the same assumptions, miss. Each run gets a temporary worktree at the commit and the same caps as the
+other evals (`--cap-minutes`, `--cap-tokens`, `--reps`, `--arms`). The report gives each arm's pass rate, median cost
+and time, cost per passed case, and how many runs claimed to be done (stopped by themselves with a last message that
+does not say otherwise) while their probe failed.
+
 ## Compared with Freehand
 
 | Freehand | `claude-freehand` |
