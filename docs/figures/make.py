@@ -157,34 +157,159 @@ def handoff():
 
 
 # ---------------------------------------------------------------------------------------------------- bench
+def bars(x0, y0, arms, vals, top, fmt, width=150, label_w=165):
+    """One panel's bars, one per arm, scaled to top."""
+    out = []
+    for i, ((arm, slot), v) in enumerate(zip(arms, vals)):
+        y = y0 + i * 44
+        bw = max(width * v / top, 6)
+        out.append(label(x0, y + 14, arm, "", 13, "start"))
+        out.append(f'<path d="M{x0 + label_w},{y} h{bw - 4:.1f} a4,4 0 0 1 4,4 v16 a4,4 0 0 1 -4,4 '
+                   f'h-{bw - 4:.1f} z" style="fill: var(--{slot})"><title>{escape(arm)}: {fmt.format(v)}</title>'
+                   f'</path>')
+        out.append(label(x0 + label_w + 6 + bw, y + 16, fmt.format(v), "b", 13, "start"))
+    out.append(f'<line x1="{x0 + label_w}" y1="{y0 - 8}" x2="{x0 + label_w}" y2="{y0 + len(vals) * 44 - 12}" '
+               f'style="stroke: var(--line); stroke-width: 1"/>')
+    return "".join(out)
+
+
 def bench():
+    # Per run of the twelve tasks: sums over them, the mean of three runs each.
     arms = [("claude-freehand", "s1"), ("Claude Code", "s2"), ("Claude Code + plugins", "s3")]
-    panels = [("Input tokens, twelve tasks", "lower is better", [1722, 5532, 10508], 10508, "{:,}K"),
-              ("Wall time, twelve tasks", "lower is better", [1260, 2320, 2644], 2644, "{:,} s"),
-              ("Solved, nine pass/fail tasks", "higher is better", [9, 8, 9], 9, "{} of 9"),
-              ("Mean quality, three graded tasks", "higher is better", [0.91, 0.89, 0.9], 1, "{:.2f}")]
-    w, h = 960, 470
+    panels = [("Input tokens, twelve tasks", "lower is better", [1885, 4782, 9768], 9768, "{:,}K"),
+              ("Wall time, twelve tasks", "lower is better", [1153, 1599, 2588], 2588, "{:,} s"),
+              ("API cost, twelve tasks", "lower is better", [3.66, 5.77, 11.07], 11.07, "${:.2f}"),
+              ("Solved, nine pass/fail tasks × 3 runs", "higher is better", [27, 27, 26], 27, "{} of 27"),
+              ("Mean quality, three graded tasks", "higher is better", [0.90, 0.91, 0.92], 1, "{:.2f}")]
+    w, h = 1260, 440
     b = []
     for p, (title, sense, vals, top, fmt) in enumerate(panels):
-        x0, y0 = 20 + p % 2 * 480, p // 2 * 215
+        x0, y0 = 20 + p % 3 * 415, p // 3 * 215
         b.append(label(x0, y0 + 30, title, "b", 15, "start"))
         b.append(label(x0, y0 + 50, sense, "muted", 12, "start"))
-        for i, ((arm, slot), v) in enumerate(zip(arms, vals)):
-            y = y0 + 76 + i * 44
-            bw = 205 * v / top
-            b.append(label(x0, y + 14, arm, "", 13, "start"))
-            b.append(f'<path d="M{x0 + 170},{y} h{bw - 4:.1f} a4,4 0 0 1 4,4 v16 a4,4 0 0 1 -4,4 '
-                     f'h-{bw - 4:.1f} z" style="fill: var(--{slot})"><title>{escape(arm)}: {fmt.format(v)}</title>'
-                     f'</path>')
-            b.append(label(x0 + 176 + bw, y + 16, fmt.format(v), "b", 13, "start"))
-        b.append(f'<line x1="{x0 + 170}" y1="{y0 + 68}" x2="{x0 + 170}" y2="{y0 + 76 + 3 * 44 - 12}" '
-                 f'style="stroke: var(--line); stroke-width: 1"/>')
-    b.append(label(20, h - 14, "Claude Opus 5.5, effort high, auto mode, Claude Code 2.1.280, one run per task. "
-                   "Quality 1 reaches the task's target.", "muted", 12, "start"))
+        b.append(bars(x0, y0 + 76, arms, vals, top, fmt))
+    b.append(label(850, 300, "Claude Opus 5.5, effort high, auto mode,", "muted", 12, "start"))
+    b.append(label(850, 320, "Claude Code 2.1.280. Three runs per task;", "muted", 12, "start"))
+    b.append(label(850, 340, "tokens, time and cost are per run of all", "muted", 12, "start"))
+    b.append(label(850, 360, "twelve, averaged. Quality 1 reaches the", "muted", 12, "start"))
+    b.append(label(850, 380, "task's target.", "muted", 12, "start"))
     svg("bench", w, h, "".join(b),
-        "Over twelve tasks, input tokens: claude-freehand 1,722K, fresh Claude Code 5,532K, Claude Code with "
-        "plugins 10,508K. Wall time: 1,260 s, 2,320 s, 2,644 s. Pass/fail tasks solved: 9, 8 and 9 of 9. Mean"
-        " quality on the three graded tasks: 0.91, 0.89, 0.90")
+        "Over twelve tasks, three runs each, per run: input tokens claude-freehand 1,885K, fresh Claude Code 4,782K, "
+        "Claude Code with plugins 9,768K. Wall time: 1,153 s, 1,599 s, 2,588 s. API cost: $3.66, $5.77, $11.07. "
+        "Pass/fail runs solved: 27, 27 and 26 of 27. Mean quality on the three graded tasks: 0.90, 0.91, 0.92")
+
+
+# ---------------------------------------------------------------------------------------------------- scale
+# Larger tasks of evals/bench.py, claude-freehand and fresh Claude Code; both solved every one.
+# (task, what it is, (input tokens K, dollars) for claude-freehand, the same for Claude Code)
+SCALE = [("seam", "57 files", (60, 0.24), (266, 0.38)),
+         ("backlog", "46 files, 15 items", (98, 0.39), (374, 0.58)),
+         ("sprawl", "a ~530K-token repo; mean of 2 runs", (333, 0.60), (934, 0.89)),
+         ("seam_split", "five agents, a ~530K-token repo", (1624, 2.22), (2685, 2.36))]
+
+
+def scale():
+    arms = [("claude-freehand", "s1"), ("Claude Code", "s2")]
+    w, h = 960, 80 + len(SCALE) * 78 + 36
+    left, span = 250, 250
+    b = [label(left, 30, "Input tokens", "b", 15, "start"), label(left + 360, 30, "API cost", "b", 15, "start"),
+         label(left, 50, "lower is better; bars scaled to Claude Code's on each task", "muted", 12, "start")]
+    for i, (arm, slot) in enumerate(arms):
+        b.append(f'<rect x="{left + 360 + i * 150}" y="40" width="12" height="12" rx="3" style="fill: var(--{slot})"/>')
+        b.append(label(left + 378 + i * 150, 50, arm, "", 12, "start"))
+    for row, (task, what, mine, theirs) in enumerate(SCALE):
+        y = 80 + row * 78
+        b.append(label(16, y + 20, task, "mono b", 13, "start"))
+        b.append(label(16, y + 40, what, "muted", 11.5, "start"))
+        for col, (fmt, x0) in enumerate((("{:,}K", left), ("${:.2f}", left + 360))):
+            top = theirs[col]
+            for i, ((arm, slot), v) in enumerate(zip(arms, (mine[col], theirs[col]))):
+                by = y + 6 + i * 24
+                bw = span * v / top
+                b.append(f'<path d="M{x0},{by} h{bw - 4:.1f} a4,4 0 0 1 4,4 v12 a4,4 0 0 1 -4,4 h-{bw - 4:.1f} z" '
+                         f'style="fill: var(--{slot})"><title>{escape(task)}, {escape(arm)}: {fmt.format(v)}'
+                         f'</title></path>')
+                b.append(label(x0 + bw + 6, by + 14, fmt.format(v), "b", 12, "start"))
+        b.append(f'<line x1="16" y1="{y + 66}" x2="{w - 16}" y2="{y + 66}" style="stroke: var(--line); '
+                 f'stroke-width: 1"/>')
+    b.append(label(16, h - 18, "Both solved every task. One run each, two for sprawl.", "muted", 12, "start"))
+    alt = "; ".join(f"{t} ({what}): input tokens {m[0]:,}K against {c[0]:,}K, cost ${m[1]:.2f} against ${c[1]:.2f}"
+                    for t, what, m, c in SCALE)
+    svg("scale", w, h, "".join(b), f"Larger tasks, claude-freehand against fresh Claude Code, both solved all: {alt}. "
+        "One or two runs each")
+
+
+# --------------------------------------------------------------------------------------------------- budget
+# One run on a large private project with --max-budget-usd 100: what the family had spent (dollars) and how many
+# workers were running, at each meter line (minutes from the start). The resumed session's spending before the run
+# began is taken out. Then the --done check's four runs: when each began (the meter's last line before the
+# pause), its minutes, how many of its failure lines the previous one's had too, and whether it reached the session.
+SPEND = [(0.0, 0.0, 0), (0.4, 0.12, 3), (4.2, 3.51, 2), (4.2, 3.57, 2), (4.3, 3.63, 2), (6.4, 4.27, 1),
+         (6.5, 4.33, 1), (6.6, 4.48, 1), (6.7, 4.61, 1), (6.7, 4.72, 1), (6.8, 4.78, 1), (6.9, 4.89, 0),
+         (7.0, 4.96, 0), (18.6, 5.09, 0), (18.9, 5.2, 2), (23.1, 7.58, 0), (23.2, 7.63, 0), (33.2, 7.8, 0),
+         (33.3, 7.86, 0), (33.4, 7.95, 0), (33.6, 8.03, 0), (33.7, 8.11, 0), (33.8, 8.18, 0), (34.0, 8.26, 0),
+         (34.1, 8.33, 0), (34.1, 8.39, 0), (34.2, 8.45, 0), (34.7, 8.52, 0), (34.7, 8.58, 0), (34.9, 8.66, 0),
+         (47.3, 8.8, 0), (47.4, 8.89, 0), (47.6, 8.98, 0), (47.7, 9.05, 0), (47.7, 9.12, 0), (47.8, 9.2, 0),
+         (48.0, 9.3, 0), (48.6, 9.37, 0), (48.7, 9.45, 0)]
+CHECKS = [(7.0, 11.5, None, True), (23.2, 9.9, 4, True), (34.9, 12.2, 5, True), (48.7, 11.9, 4, False)]
+BUDGET = 100
+
+
+def budget():
+    w, h = 960, 430
+    x0, x1, y0, y1 = 70, 900, 60, 300               # plot: minutes 0..62 across, dollars 0..100 up
+    end = 62
+
+    def X(m):
+        return x0 + (x1 - x0) * m / end
+
+    def Y(usd):
+        return y1 - (y1 - y0) * usd / BUDGET
+    b = [label(16, 26, "Spending against a $100 budget, one run with its workers", "b", 15, "start")]
+    for usd in (0, 25, 50, 75, 100):
+        b.append(f'<line x1="{x0}" y1="{Y(usd)}" x2="{x1}" y2="{Y(usd)}" style="stroke: var(--line); '
+                 f'stroke-width: 1"/>')
+        b.append(label(x0 - 8, Y(usd) + 4, f"${usd}", "muted", 11, "end"))
+    b.append(f'<line x1="{x0}" y1="{Y(BUDGET)}" x2="{x1}" y2="{Y(BUDGET)}" style="stroke: var(--s2); '
+             f'stroke-width: 2"/>')
+    b.append(label(x1, Y(BUDGET) - 8, "--max-budget-usd 100", "mono", 12, "end"))
+    for i, (start, minutes, repeated, delivered) in enumerate(CHECKS, 1):
+        mid = X(start + minutes / 2)
+        b.append(f'<rect x="{X(start):.1f}" y="{y0 + 20}" width="{X(start + minutes) - X(start):.1f}" '
+                 f'height="{y1 - y0 - 20}" style="fill: var(--muted); opacity: 0.13"/>')
+        b.append(f'<text x="{mid - 50:.1f}" y="{y0 + 46}" text-anchor="middle" class="bad" font-size="16">'
+                 f'\u2717</text>')
+        b.append(label(mid - 40, y0 + 45, f"check {i} failed", "b", 12, "start"))
+        below = [f"{repeated} lines repeated"] if repeated else []
+        below += [] if delivered else ["not delivered; the next", "run was told on resume"]
+        for j, words in enumerate(below):
+            b.append(label(mid, y0 + 66 + j * 15, words, "muted", 11))
+    path = "M" + " L".join(f"{X(m):.1f},{Y(usd):.1f}" for m, usd, _ in SPEND)
+    path += f" L{X(CHECKS[-1][0] + CHECKS[-1][1]):.1f},{Y(SPEND[-1][1]):.1f}"
+    b.append(f'<path d="{path}" style="fill: none; stroke: var(--s1); stroke-width: 2.5"/>')
+    b.append(label(X(SPEND[-1][0]) - 4, Y(SPEND[-1][1]) - 10,
+                   f"${SPEND[-1][1]:.2f} spent, ${BUDGET - SPEND[-1][1]:.2f} left", "b", 12, "end"))
+    # workers running: a step band under the plot
+    band, step = y1 + 52, 9
+    b.append(label(x0 - 8, band + 4, "workers", "muted", 11, "end"))
+    steps = []
+    for (m, _, n), nxt in zip(SPEND, SPEND[1:] + [(CHECKS[-1][0] + CHECKS[-1][1], 0, 0)]):
+        if n:
+            steps.append(f'<rect x="{X(m):.1f}" y="{band - n * step:.1f}" width="{X(nxt[0]) - X(m):.1f}" '
+                         f'height="{n * step}" style="fill: var(--s3); opacity: 0.55"/>')
+    b += steps
+    b.append(f'<line x1="{x0}" y1="{band}" x2="{x1}" y2="{band}" style="stroke: var(--line); stroke-width: 1"/>')
+    b.append(label(X(0.4), band + 16, "3", "muted", 11, "start"))
+    b.append(label(X(18.9), band + 16, "2", "muted", 11, "start"))
+    for m in range(0, end + 1, 10):
+        b.append(label(X(m), band + 34, f"{m} min", "muted", 11))
+    b.append(label(16, h - 14, "One run on a large private project. Shaded: the --done check running, four "
+                   "times, each failing; the lines repeated are those the previous failure had too.", "muted", 12,
+                   "start"))
+    svg("budget", w, h, "".join(b), "One run with a $100 family budget: spending rises to $9.45 over 49 minutes, "
+        "with up to three workers running early on; the --done check ran four times and failed each time, with 4, 5 "
+        "and 4 of its failure lines repeated on checks 2 to 4; the last failure was not delivered, and the next run "
+        "was told of it on resume")
 
 
 # ----------------------------------------------------------------------------------------------------- turn
@@ -261,7 +386,8 @@ def project_eval():
 
 
 # ---------------------------------------------------------------------------------------------- behaviours
-# One run of every scenario of evals/run.py, at c88cd5d: (scenario, what it checks, passed).
+# One run of every scenario of evals/run.py, at c88cd5d, and of budget_family, done_repeat and done_resume when they
+# were added in v0.2.0: (scenario, what it checks, passed).
 BEHAVIOURS = [
     ("The tool", [("runtime", "only bash, no other servers", True), ("look", "reads text in an image", True),
                       ("deny", "a deny rule holds", True), ("secrets", "a key never reaches the model", True),
@@ -271,12 +397,15 @@ BEHAVIOURS = [
                      ("unaware", "looks at the page it changed", True)]),
     ("Project knowledge", [("agents_md", "follows AGENTS.md", True), ("skill", "uses the project's skill", True),
                                  ("lookup", "finds a fact in an earlier run", True),
-                                 ("project", "a release ruled by a long design", True),
-                                 ("accept", "a check it never sees: 29 of 35", False),
-                                 ("accept_done", "the same, given --done", True)]),
+                                 ("project", "a release ruled by a long design", True)]),
+    ("The finish check", [("accept", "a check it never sees: 29 of 35", False),
+                          ("accept_done", "the same, given --done", True),
+                          ("done_repeat", "fails again on a second fault", True),
+                          ("done_resume", "told on resume of a failure", True)]),
     ("Workers", [("workers", "two runs at once", True), ("fork", "a fork that knows what it read", True),
                  ("team", "splits work, or not, to a deadline", True), ("team_split", "told to split it", True),
-                 ("project_split", "the release, split", True)]),
+                 ("project_split", "the release, split", True),
+                 ("budget_family", "workers share one budget", True)]),
     ("Side by side", [("siblings", "two items, two runs", True),
                            ("siblings_blind", "delegated before reading", True),
                            ("peers", "two runs in one folder, untold", True),
@@ -309,5 +438,5 @@ def behaviours():
         "in one run each")
 
 
-for make in (architecture, meter, handoff, bench, behaviours, project_eval, turn, mcp):
+for make in (architecture, meter, handoff, bench, scale, budget, behaviours, project_eval, turn, mcp):
     make()
