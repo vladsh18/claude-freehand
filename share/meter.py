@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """claude-freehand's meter: after each turn that runs a tool, one line the model sees (PostToolUse additionalContext)
 with the turn, the context size and the window, the session's cost at API prices (its tokens, for a model without
-prices), and the elapsed time with the part of it spent in commands (the rest is the model's turns), read from the transcript;
+prices) with, given --max-budget-usd, what is left of the budget the run shares with the runs started from its commands,
+and the elapsed time with the part of it spent in commands (the rest is the model's turns), read from the transcript;
 then, when they are there, the time left before the run's deadline, the workers (runs started from this one's commands)
 with what they cost, and the jobs commands left running, each named once when it ends (share/family.py). It must never
 break the loop, so any failure prints nothing; with the run log on, each line or failure also goes to meter.log. In an
@@ -235,6 +236,12 @@ def main(event: dict) -> None:
     costs = [cost(models[m], u) for m, u in usages.items()]
     spent = (f"session in {k(fresh + cached)} ({share}% cached) out {k(out)}" if None in costs   # no prices known
              else f"${sum(costs):.2f}")
+    run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
+    if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
+        family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
+    left = family.budget_words()                     # the whole family's, this session's spending just recorded
+    if left:
+        spent += f" · {left}"
     line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · {spent}"
             + (f" · {elapsed(since.total_seconds())}, {elapsed(in_commands(records))} in commands" if since else ""))
     slept = family.asleep()
@@ -243,9 +250,6 @@ def main(event: dict) -> None:
     load = machine_load()
     if load:
         line += f" · load {load[0]:.1f} on {load[1]} cores"
-    run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
-    if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
-        family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
     parts = family.meter_parts(run_dir, time.time(), event.get("cwd"))
     for part in parts:
         line += f" · {part}"

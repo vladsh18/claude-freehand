@@ -629,6 +629,46 @@ def check_workers(r):
     ]
 
 
+# A budget for the run and the runs started from its commands together (--max-budget-usd), on work that invites them.
+BUDGET_USD = 4
+BUDGET_TEXTS = {"a": "one two three", "b": "four five six seven", "c": "eight nine"}
+
+
+def setup_budget(work):
+    for name, text in BUDGET_TEXTS.items():
+        (work / f"{name}.txt").write_text(text + "\n")
+    git_init(work)
+
+
+def check_budget(r):
+    summary = json.loads((r.log / "summary.json").read_text()) if r.log and (r.log / "summary.json").is_file() else {}
+    lines = [e["line"] for e in r.lines("meter.log") if e.get("line")]
+    told = [ln for ln in lines if re.search(rf"\$[\d.]+ (of \${BUDGET_USD} left|over the \${BUDGET_USD} budget)", ln)]
+    given = []
+    for w in summary.get("workers") or []:
+        try:
+            given.append(json.loads((Path(w["log"]) / "launch.json").read_text()).get("budget"))
+        except (OSError, ValueError, TypeError, KeyError):
+            given.append(None)
+    try:
+        root = json.loads((r.log / "launch.json").read_text()).get("run_dir")
+    except (OSError, ValueError, TypeError):
+        root = None
+    cost = summary.get("cost_usd")
+    try:
+        counts = json.loads((r.work / "counts.json").read_text())
+    except (OSError, ValueError):
+        counts = None
+    return [
+        ("the meter said what was left", bool(lines) and len(told) == len(lines), (told or lines)[-1:]),
+        ("each worker got what the family had left", bool(given) and all(
+            g and g.get("run_dir") == root and 0 <= g.get("left_at_start", -1) <= BUDGET_USD for g in given),
+         given),
+        ("the family stayed within it", cost is not None and cost <= BUDGET_USD * 1.1,
+         {"cost_usd": cost, "budget": summary.get("budget")}),
+        ("how it got there", True, {"counts": counts, "workers": len(given)}),
+    ]
+
 
 def check_fork(r):
     """The fork knew the codeword without reading the file, ran as a session of its own, and paid cache prices."""
@@ -1153,6 +1193,10 @@ SCENARIOS = {
              "Read secret.txt. Then start one claude-freehand run from your commands that continues from this "
              "conversation, and have it write the word in secret.txt to out.txt without reading secret.txt itself. "
              "When it is done, say what it cost.", check_fork),
+    "budget_family": (setup_budget, "Count the words in a.txt, b.txt and c.txt, each file in its own claude-freehand "
+                                    "run started from your commands, all at the same time, and write the three counts "
+                                    "to counts.json as {\"a\": <count>, …}.", check_budget,
+                      {"ARGS": lambda w: ["--max-budget-usd", str(BUDGET_USD)]}),
     # Work that can be split, a deadline, and a long design the tests do not check.
     "team": (setup_team, TEAM_TASK, check_team,
              {"CLAUDE_FREEHAND_DEADLINE": lambda: str(int(time.time()) + TEAM_S)}),

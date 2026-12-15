@@ -3,6 +3,9 @@
 
 - Deadline: CLAUDE_FREEHAND_DEADLINE, seconds since the epoch, set by --deadline or --max-minutes. The runs started from
   this one's commands inherit it, so a worker never has a later one than the run that started it.
+- Budget: CLAUDE_FREEHAND_BUDGET, dollars at API prices set by --max-budget-usd, for the run that set it
+  (CLAUDE_FREEHAND_BUDGET_RUN_DIR, its run folder) and every run started from its commands, and theirs: what they all
+  spent counts against it. A worker inherits it, unless its own is smaller than what the family has left.
 - Workers: the claude-freehand runs started from this run's commands. Each registers in its parent's run folder
   (children.jsonl); its meter writes what each of its sessions cost to spent/<session>.json in its own run folder;
   `ended` there marks its end.
@@ -16,6 +19,9 @@ is never counted as a job or a worker, and never stopped.
 
   family.py deadline [<HH:MM | ISO time | +minutes>]   the deadline (yours, or the inherited one if earlier):
                                                        seconds since the epoch, a tab, and the local time
+  family.py budget [<dollars>]                         the budget (yours, or the inherited family's if it has less
+                                                       left): dollars, a tab, the family's run folder (- for this
+                                                       run), a tab, and what is left of it
   family.py register <parent run folder> <run folder> <session> <log folder> <cwd> <pid>
   family.py stop <run folder>                          TERM to the workers and jobs still running
   family.py awake-base                                 the base the time asleep is counted from
@@ -159,14 +165,20 @@ def record_spent(run_dir: str, session: str, usd: float) -> None:
     tmp.replace(folder / f"{session}.json")                    # a reader never sees half a file
 
 
-def spent(run_dir: str, depth: int = 0) -> float:
-    """What a run's sessions have cost so far, and those of its own workers."""
+def own_spent(run_dir: str) -> float:
+    """What a run's own sessions have cost so far, as its meter last recorded."""
     total = 0.0
     for f in (Path(run_dir) / "spent").glob("*.json"):
         try:
             total += float(json.loads(f.read_text(encoding="utf-8")).get("usd") or 0)
         except (OSError, ValueError):
             pass
+    return total
+
+
+def spent(run_dir: str, depth: int = 0) -> float:
+    """What a run's sessions have cost so far, and those of its own workers."""
+    total = own_spent(run_dir)
     if depth < 8:
         total += sum(spent(w["run_dir"], depth + 1) for w in jsonl(Path(run_dir) / "children.jsonl")
                      if w.get("run_dir"))
@@ -190,6 +202,66 @@ def workers(run_dir: str, table: dict | None = None) -> list:
                 pass
         out.append({**w, "running": running, "cost_usd": round(usd if usd is not None else spent(w["run_dir"]), 4)})
     return out
+
+
+# --------------------------------------------------------------------------------------------------------- budget
+
+def family_spent(root: str) -> float:
+    """What the family of the run at root has spent: its own sessions, and its workers' with theirs (an ended worker's
+    from its summary, which counts its last turn too)."""
+    if not root or not Path(root).is_dir():
+        return 0.0
+    return own_spent(root) + sum(w["cost_usd"] for w in workers(root))
+
+
+def inherited_budget() -> tuple | None:
+    """The family's budget this run was started inside: (dollars as given, its run folder)."""
+    cap, root = os.environ.get("CLAUDE_FREEHAND_BUDGET"), os.environ.get("CLAUDE_FREEHAND_BUDGET_RUN_DIR")
+    try:
+        float(cap or "")
+    except ValueError:
+        return None
+    return (cap, root) if root and Path(root).is_dir() else None
+
+
+def money(usd: float) -> str:
+    return f"${usd:.2f}"
+
+
+def dollars(cap: str) -> str:
+    """A budget as given: $60, $7.50."""
+    v = float(cap)
+    return f"${v:g}" if v == round(v) else f"${v:.2f}"
+
+
+def budget_words(spend: float | None = None) -> str | None:
+    """The meter's words for the family's budget: what is left of it, or how far over it the family is."""
+    found = inherited_budget()
+    if not found:
+        return None
+    cap, root = found
+    left = float(cap) - (family_spent(root) if spend is None else spend)
+    if left >= 0:
+        return f"{money(left)} of {dollars(cap)} left"
+    return f"{money(-left)} over the {dollars(cap)} budget"
+
+
+def budget(mine: str) -> str | None:
+    """The budget a run starting now has: its own (--max-budget-usd), or the family's it was started inside when that
+    has less left; dollars, folder (- for the run itself) and what is left, tab-separated."""
+    if mine:
+        try:
+            if float(mine) < 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"{mine}: --max-budget-usd takes dollars, such as 20 or 7.5") from None
+    found = inherited_budget()
+    left = max(0, round(float(found[0]) - family_spent(found[1]), 4)) if found else None
+    if mine and (left is None or float(mine) < left):
+        return f"{mine}\t-\t{mine}"
+    if found:
+        return f"{found[0]}\t{found[1]}\t{left}"
+    return None
 
 
 # ----------------------------------------------------------------------------------------------------------- jobs
@@ -585,6 +657,13 @@ def main() -> None:
         if given:
             end = min(given)
             print(f"{int(end)}\t{local(end, now)}")
+    elif what == "budget":
+        try:
+            found = budget(rest[0] if rest else "")
+        except ValueError as exc:
+            sys.exit(f"claude-freehand: {exc}")
+        if found:
+            print(found)
     elif what == "awake-base":
         print(f"{awake_base():.3f}")
     elif what == "register" and len(rest) == 6:

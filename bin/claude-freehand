@@ -93,8 +93,9 @@ if [ -n "$model" ] && weak "$model"; then
 fi
 
 # Claude Code reads only the last --settings it is given, so yours join the launcher's in one file. --max-budget-usd is
-# the whole run's: each session after a handoff gets what is left of it. --deadline and --max-minutes are the
-# launcher's own: a time the meter counts down to, for every session of the run and the runs started from it.
+# the run family's: the run's and the runs' started from its commands; each session, and each of those runs, gets what
+# is left of it when it starts. --deadline and --max-minutes are the launcher's own: a time the meter counts down to,
+# for every session of the run and the runs started from it.
 given=(); args=(); want=""; cap=""; due=""; done_cmd=""; done_tries=3; estimate=1
 for a in "$@"; do
   case "$want" in
@@ -146,6 +147,15 @@ fi
 # A run started from another's commands inherits its deadline, unless its own is earlier.
 deadline="$("$py" "$root/share/family.py" deadline "$due")" || exit 2
 if [ -n "$deadline" ]; then export CLAUDE_FREEHAND_DEADLINE="${deadline%%$'\t'*}"; fi
+# And the budget of the family it was started inside, unless its own is smaller than what that family has left.
+family="$("$py" "$root/share/family.py" budget "$cap")" || exit 2
+budget_cap=""; budget_root=""; budget_left=""
+[ -z "$family" ] || IFS=$'\t' read -r budget_cap budget_root budget_left <<< "$family"
+if [ -n "$budget_cap" ] && [ "$budget_left" = 0 ]; then
+  echo "claude-freehand: the \$$budget_cap budget shared with the run that started this one is spent;" \
+    "no session started." >&2
+  exit 2
+fi
 
 # Started from the commands of another run, this run is its worker: it registers there once its own folders exist.
 parent_run="${CLAUDE_FREEHAND_RUN_DIR-}" parent_session="${CLAUDE_FREEHAND_SESSION-}"
@@ -166,6 +176,12 @@ find "$tmp" -maxdepth 1 \( -name 'claude-freehand.*' -o -name 'claude-freehand-s
   -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
 run_dir="$(mktemp -d "$tmp/claude-freehand.XXXXXX")"
 date +%s > "$run_dir/started"
+if [ -n "$budget_cap" ]; then
+  [ "$budget_root" = - ] && budget_root="$run_dir"
+  export CLAUDE_FREEHAND_BUDGET="$budget_cap" CLAUDE_FREEHAND_BUDGET_RUN_DIR="$budget_root"
+else
+  unset CLAUDE_FREEHAND_BUDGET CLAUDE_FREEHAND_BUDGET_RUN_DIR
+fi
 git rev-parse -q --verify HEAD > "$run_dir/start-head" 2> /dev/null || rm -f "$run_dir/start-head"
 share="$(mktemp -d "$tmp/claude-freehand-share.XXXXXX")"
 cp -R "$root/share/." "$share"
@@ -326,6 +342,12 @@ if [ -n "$deadline" ]; then
     prompt+="tool call ends the run."
   fi
 fi
+if [ -n "$budget_cap" ]; then
+  prompt+=$'\n\n'"This run has a budget of \$$budget_cap at API prices, shared with the runs started from its commands "
+  prompt+="and theirs: what any of them spends counts against it, and the meter shows what is left. Each session, and "
+  prompt+="each such run, is given what is left when it starts as Claude Code's --max-budget-usd, which stops a "
+  prompt+="session that spends it."
+fi
 
 # For evals: CLAUDE_FREEHAND_DROP names paragraphs or sentences of this prompt to leave out (share/drop.py lists them).
 [ -n "${CLAUDE_FREEHAND_DROP-}" ] && prompt="$(printf '%s' "$prompt" | "$py" "$share/drop.py")"
@@ -357,6 +379,7 @@ if [ -n "$log" ]; then
   "$py" -c 'import json,sys;s=json.load(open(sys.argv[1]));s.get("env") and s.update(env={k:"…" for k in s["env"]})
 print(json.dumps(s,indent=1))' "$share/settings.json" > "$log/settings.json"
   CF_PARENT="$parent_run" CF_PARENT_SESSION="$parent_session" CF_PARENT_LOG="$parent_log" \
+  CF_BUDGET="$budget_cap" CF_BUDGET_LEFT="$budget_left" \
   "$py" - "$log/launch.json" "$PWD" "$session" "$run_dir" "$share" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
 import json, os, sys, time
 path, cwd, session, run_dir, share = sys.argv[1:6]
@@ -369,6 +392,9 @@ out = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": s
 if os.path.isdir(os.environ.get("CF_PARENT") or "/nonexistent"):
     out["parent"] = {"session": os.environ.get("CF_PARENT_SESSION") or None,
                      "log": os.environ.get("CF_PARENT_LOG") or None, "run_dir": os.environ["CF_PARENT"]}
+if os.environ.get("CF_BUDGET"):
+    out["budget"] = {"usd": float(os.environ["CF_BUDGET"]), "left_at_start": float(os.environ["CF_BUDGET_LEFT"]),
+                     "run_dir": os.environ["CLAUDE_FREEHAND_BUDGET_RUN_DIR"]}
 json.dump(out, open(path, "w"), indent=1)
 PY
 fi
@@ -416,7 +442,19 @@ start() {
 }
 
 status=0; budget=(); ids=("$session")
-[ -z "$cap" ] || budget=(--max-budget-usd "$cap")
+[ -z "$budget_cap" ] || budget=(--max-budget-usd "$budget_left")
+# Before each new session, what the family has left: false, and said, when nothing is.
+refill() {
+  [ -n "$budget_cap" ] || return 0
+  local left
+  if [ "$budget_root" = "$run_dir" ]; then
+    left="$("$py" "$share/summary.py" left "$budget_cap" "$budget_root" "${ids[@]}")"
+  else
+    left="$("$py" "$share/summary.py" left "$budget_cap" "$budget_root")"
+  fi
+  if [ "$left" = 0 ]; then echo "claude-freehand: the \$$budget_cap budget is spent; no new session." >&2; return 1; fi
+  budget=(--max-budget-usd "$left")
+}
 own=(--session-id "$run_id"); [ "$resumed" = 0 ] || own=()
 start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${own[@]+"${own[@]}"} ${budget[@]+"${budget[@]}"} "$@" \
   || status=$?
@@ -426,12 +464,7 @@ tried=0; timed=0
 while :; do
   next=""
   if [ -f "$run_dir/handoff" ]; then next="$(cat "$run_dir/handoff")"; rm -f "$run_dir/handoff"; fi
-  if [ -n "$next" ] && [ -n "$cap" ]; then
-    left="$("$py" -c 'import sys;print(max(0,round(float(sys.argv[1])-float(sys.argv[2]),4)))' "$cap" \
-      "$("$py" "$share/summary.py" spent "${ids[@]}")")"
-    if [ "$left" = 0 ]; then echo "claude-freehand: the \$$cap budget is spent; no new session." >&2; next=""
-    else budget=(--max-budget-usd "$left"); fi
-  fi
+  [ -z "$next" ] || refill || next=""
   if [ -n "$next" ]; then
     from="$CLAUDE_FREEHAND_SESSION"
     CLAUDE_FREEHAND_SESSION="$("$py" -c 'import uuid;print(uuid.uuid4())')"
@@ -463,6 +496,7 @@ m, s = divmod(int(sys.argv[6]), 60)
 print(f"`{sys.argv[2]}` exited {sys.argv[3]} after {m}m {s}s (time {sys.argv[4]} of {sys.argv[5]} it comes back). "
       "The last lines of its output:\n\n```\n" + "\n".join(text) + "\n```")' \
         "$run_dir/done.out" "$done_cmd" "$code" "$tried" "$done_tries" "$checked")"
+      refill || break
       status=0
       start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
         --resume "$CLAUDE_FREEHAND_SESSION" -- "$msg" || status=$?
@@ -479,6 +513,7 @@ print(f"`{sys.argv[2]}` exited {sys.argv[3]} after {m}m {s}s (time {sys.argv[4]}
       msg+=" (${deadline#*$'\t'}). The next reply without a tool call ends the run."
       [ -n "$log" ] && "$py" -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "left_s":int(sys.argv[1])}))' "$((end - now))" >> "$log/time-left.jsonl"
+      refill || break
       status=0
       start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
         --resume "$CLAUDE_FREEHAND_SESSION" -- "$msg" || status=$?

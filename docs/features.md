@@ -47,7 +47,8 @@ commands, a hook adds one line. In an interactive session it also says when you 
 When the context grows, the model writes the message it wants to continue from and ends its turn. The launcher starts
 a new session with the same prompt, so it begins from the cache, holding only that message. It keeps `-p`, the model,
 effort and permission flags, `--settings`, `--add-dir` and tool rules; other flags stay with the first session.
-`--max-budget-usd` is the whole run's: each new session gets what is left, and none starts once it is spent.
+`--max-budget-usd` is the run family's, the run's and its workers' (below) together: each new session gets what the
+family has left, and none starts once it is spent.
 
 <p align="center"><img src="figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
 
@@ -57,8 +58,10 @@ A run can be given a deadline, `--deadline 11:00` or `--max-minutes 30`. The met
 every session of the run and in the runs started from it; nothing stops the run when it passes, so the model decides
 what to finish and what to leave. A run's commands can start more runs, its **workers**, with
 `claude-freehand -p "<brief>"`, each in its own worktree. They share its deadline and its model; given `--model`,
-a worker may run a weaker one (Opus under Fable or Mythos), never a stronger one. The meter shows them, with what they
-cost:
+a worker may run a weaker one (Opus under Fable or Mythos), never a stronger one. Given `--max-budget-usd`, the run
+and its workers, and theirs, share that budget: each worker starts with what the family has left as its own
+`--max-budget-usd` (or with its own, when that is smaller), and the meter shows what is left next to the cost. The
+meter shows the workers, with what they cost:
 
 ```
 [meter] turn 31 · context 88.4K of 1M · $1.62 · 11m 4s · 18m left · workers 3 running, $2.40 · job ended: `bash scripts/test-all.sh > $TMPDIR/all.log`
@@ -68,7 +71,7 @@ The meter also names each job a command left running (ended with `&`) and each w
 not left polling for them, and `claude-freehand --wait` returns as soon as one of them ends. The meter's time says how
 much of it went to commands. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
 running, its workers and their jobs; a run that ends by itself leaves its workers and jobs to finish.
-`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it). When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long. The meter shows the machine's load, and `summary.json` says how many workers ran at once (`concurrency`) and how long each finish check took. When a run ends, one line says what it cost and how long it took, next to what Claude Code would likely have taken, estimated from the bench's measured ratios (no model is asked; `--no-estimate` turns it off).
+`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it); with a budget, `budget` says whether the family stayed within it. When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long. The meter shows the machine's load, and `summary.json` says how many workers ran at once (`concurrency`) and how long each finish check took. When a run ends, one line says what it cost and how long it took, next to what Claude Code would likely have taken, estimated from the bench's measured ratios (no model is asked; `--no-estimate` turns it off).
 
 A worker started with `claude-freehand --resume $CLAUDE_FREEHAND_SESSION --fork-session -p "<brief>"` starts from
 a copy of its parent's conversation as it stands: it has what the parent has read. That part comes from the prompt

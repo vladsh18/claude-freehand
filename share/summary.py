@@ -3,12 +3,17 @@
 
   summary.py <run log> [<exit status> | signal]
   summary.py spent <session id>...     the dollars those sessions cost at API prices
+  summary.py left <dollars> <family run folder> [<session id>...]
+                                       what is left of a family's budget; with the sessions of that run, their cost is
+                                       read from their transcripts rather than from what its meter last recorded
 
 Per session (the first and one per handoff): turns, input tokens with the cached share, output tokens, the context at
 the end, the cost at API prices (meter.py's), minutes; read from Claude Code's transcripts. From commands.log: how
 many commands, the minutes in them, how many failed or were stopped at their time limit, or left a job running. Per
 worker (a claude-freehand run started from this one's commands, share/family.py): its folder, log and session, whether
-it was still running, and its cost. cost_usd is the whole run's: its sessions' and its workers'.
+it was still running, and its cost. cost_usd is the whole run's: its sessions' and its workers'. With a budget
+(--max-budget-usd, or the one of the family the run was started inside): the dollars, what was left when the run
+started, what the family had spent when it ended, and whether that is within the budget.
 """
 import json
 import os
@@ -197,6 +202,12 @@ def summary(log: Path, ended: str) -> dict:
         out["cost_usd"] = round(sum(own) + sum(w.get("cost_usd") or 0 for w in workers), 2)
         if workers:                    # cost_usd already holds them: this says how much, so no one adds them twice
             out["cost_usd_workers"] = round(sum(w.get("cost_usd") or 0 for w in workers), 2)
+    budget = launch.get("budget") or {}
+    if budget.get("usd") is not None:
+        root = budget.get("run_dir")
+        mine = root == run_dir and out.get("cost_usd") is not None
+        spend = out["cost_usd"] if mine else family.family_spent(root)
+        out["budget"] = {**budget, "family_cost_usd": round(spend, 2), "within": spend <= float(budget["usd"])}
     try:
         minutes = (datetime.strptime(out["ended"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
                    - datetime.strptime(launch["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp() - slept) / 60
@@ -248,6 +259,12 @@ def main() -> None:
         line = estimate_line(data)
         if line and not os.environ.get("CLAUDE_FREEHAND_PARENT_RUN_DIR"):     # a worker's would reach its parent's context
             print(line, file=sys.stderr)
+        return
+    if sys.argv[1:2] == ["left"]:
+        cap, root, ids = float(sys.argv[2]), sys.argv[3], sys.argv[4:]
+        spend = (sum(session(s).get("cost_usd") or 0 for s in ids) + sum(w["cost_usd"] for w in family.workers(root))
+                 if ids else family.family_spent(root))
+        print(max(0, round(cap - spend, 4)))
         return
     if sys.argv[1:2] == ["spent"]:
         print(round(sum(session(s).get("cost_usd") or 0 for s in sys.argv[2:]), 4))
