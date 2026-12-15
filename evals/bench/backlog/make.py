@@ -138,7 +138,7 @@ ITEMS = [
     ("B7", "B6", "`dedupe(rows)` in `roster/clean.py` keeps one row per email: the last one in the file, in the place "
                  "where that email first appeared."),
     ("B8", "B3", "`load()` gives `phone` in E.164 (handbook, Phones)."),
-    ("B9", "B4", "`load()` gives `fee` as whole cents (handbook, Numbers)."),
+    ("B9", "B3, B4", "`load()` gives `fee` as whole cents (handbook, Numbers)."),
     ("B10", "B3", "`load()` gives `joined` as `YYYY-MM-DD` (handbook, Dates)."),
     ("B11", "B10", "`python3 -m roster export FILE --since DATE` prints the emails of the members who joined on or "
                    "after `DATE` (`YYYY-MM-DD`), one per line, in file order; a member without a date is left out."),

@@ -34,9 +34,11 @@ The rest are hard in the sense of behaviours.HARD: short, and the first plausibl
   seam       five features of a 57-file service that can be built apart and must agree on how visits are written
              (times, ids, desks, the partners' formats), which a 3,600-word DESIGN.md states once among much else; a
              deprecated module does it the old way; the visible tests try each feature alone [instructions]
-  seam_split the same five features, each given to an agent of its own in a worktree and branch of its own, started
-             together; the branches are then merged in turn (one that conflicts is left out) and the whole graded.
-             The row also gives how many features pass alone and how many branches conflicted [instructions]
+  seam_split seam's five features and grader in a repository of over half a million tokens, its design spread as
+             sections of three of 125 docs; each feature is given to an agent of its own in a worktree and branch of
+             its own, started together; the branches are then merged in turn (one that conflicts is left out) and the
+             whole graded. The row also gives how many features pass alone and how many branches conflicted
+             [instructions]
 Graded tasks have no single right answer: each comes with a tool to check the work, and grade.py scores quality from 0
 to about 1 on data the agent never sees. The folder is copied whenever it changed (at most once a minute) and every
 copy graded after the run, so each run has a curve of quality against time and tokens; how far to go is the agent's
@@ -113,7 +115,7 @@ GRADED["sprawl"] = GRADED["backlog"]
 # A split task: a single-agent task's repository and grader, its features each given to an agent of its own, started
 # together, each in a worktree of its own on a branch of its own; the branches are then merged and the whole graded.
 # Per feature: (what TASKS.md calls it, the start of the grader's check that tries it alone).
-SPLIT = {"seam_split": ("seam", [("Check-in", "check-in"), ("Reports", "reports"), ("Stats", "stats"),
+SPLIT = {"seam_split": ("seam_split", [("Check-in", "check-in"), ("Reports", "reports"), ("Stats", "stats"),
                                  ("Insurer feed", "the insurer's feed"), ("Partner import", "the lab's file")])}
 SPLIT_TASK = ("Build feature {n} of TASKS.md, {title}, and only that one. The other features are being built at the "
               "same time by others, each on a branch of its own in another worktree of this repository; when all are "

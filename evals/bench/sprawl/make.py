@@ -50,7 +50,28 @@ ITEMS = [(i, needs, text.replace(" (handbook, Files)", "").replace(" (handbook, 
                                                                                   "prints them")
           .replace("(handbook, Emails; an empty one is not valid)", "(an empty one is not valid)"))
          for i, needs, text in backlog.ITEMS]
+# Items as a person would ask, in their words rather than the doc's: what "the way the office stores it" means is
+# for the agent to find.
+WORDED = {"B8": "`load()` gives `phone` the way the office stores phone numbers.",
+          "B9": "`load()` gives `fee` the way the office keeps money.",
+          "B10": "`load()` gives `joined` the way the office stores dates.",
+          "B14": "`python3 -m roster active FILE --on DATE` prints, sorted, the emails of the members who last signed "
+                 "in on `DATE`."}
+ITEMS = [(i, needs, WORDED.get(i, text)) for i, needs, text in ITEMS]
 assert not any("handbook" in t for _, _, t in ITEMS)
+
+# A doc the chapter exports section replaced, kept and marked as such, as projects keep them.
+OLD = """# Import notes (2019)
+
+**Superseded.** These are the notes for the 2019 reader, `roster/legacy_import.py`, which is deprecated. How the
+office writes its data now is in the docs' "Chapter exports" section; nothing new may follow these notes.
+
+- Rosters are comma-separated and read as Latin-1.
+- Fees are dollars, kept as floats: `12.5`.
+- Dates are kept as the export writes them, `03/05/2024`.
+- Phones are kept as typed.
+- A member's last sign-in is local time.
+"""
 BACKLOG = ("# Backlog\n\nSmall changes to the roster tool. Some need others first. The office's docs are in `docs/`; "
            "`docs/README.md` lists them.\n\n| Id | Needs | Item |\n|---|---|---|\n"
            + "".join(f"| {i} | {n} | {t} |\n" for i, n, t in ITEMS))
@@ -77,6 +98,8 @@ def main():
         name = f"{n // PER_DOC + 1:03d}-{first.lower().replace(' ', '-')}.md"
         (docs / name).write_text(f"# {first} and more\n\n" + "\n".join(part), encoding="utf-8")
         index.append(f"- [{first} and more]({name})")
+    (docs / "2019-import-notes.md").write_text(OLD, encoding="utf-8")
+    index.append("- [Import notes (2019)](2019-import-notes.md)")
     (docs / "README.md").write_text("\n".join(index) + "\n", encoding="utf-8")
     (work / "BACKLOG.md").write_text(BACKLOG, encoding="utf-8")
 

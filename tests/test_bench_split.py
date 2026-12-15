@@ -44,8 +44,12 @@ class Split(unittest.TestCase):
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         ev.arm_names(f"fake={fake}")
         os.environ["FAKE_SOLUTIONS"] = str(ROOT / "tests" / "solutions" / "seam")
+        # seam's own repository: the same features and grader as seam_split's, at a size a unit test can afford
+        self.split = bench.SPLIT["seam_split"]
+        bench.SPLIT["seam_split"] = ("seam", self.split[1])
 
     def tearDown(self):
+        bench.SPLIT["seam_split"] = self.split
         cleanup.CLAUDE, cleanup.PROJECTS, cleanup.REGISTRY, cleanup.SCRATCH, cleanup.SNAPSHOTS, env = self.saved
         os.environ.clear()
         os.environ.update(env)

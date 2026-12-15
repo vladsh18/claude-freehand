@@ -93,6 +93,15 @@ class Graders(unittest.TestCase):
         self.assertNotIn("Telefon", "".join(p.read_text() for p in (work / "docs").glob("*.md")))
         self.assertNotIn("docs/0", (work / "BACKLOG.md").read_text())
 
+    def test_seam_split_spreads_seams_design_over_a_repository_too_large_to_read_whole(self):
+        work = self.tmp / "seam_split"
+        subprocess.run([sys.executable, str(bench.BENCH / "seam_split" / "make.py"), str(work)], check=True)
+        text = sum(len(p.read_bytes()) for p in work.rglob("*") if p.is_file())
+        self.assertGreater(text / 4, 500_000)
+        for rule in ("YYYY-MM-DDTHH:MM:SSZ", "byte-order mark", "It is deprecated"):
+            self.assertEqual(len([p for p in (work / "docs").glob("*.md") if rule in p.read_text()]), 1, rule)
+        self.assertNotIn("YYYY-MM-DDTHH:MM:SSZ", (work / "DESIGN.md").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
