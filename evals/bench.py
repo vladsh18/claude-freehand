@@ -13,7 +13,10 @@ same model, effort high and auto mode, and the same task text; claude-freehand r
 and skills, as claude-clean does. Tokens and dollars count every session of a run: each one after a handoff, and those
 of a claude-freehand -p it starts. Each task's grade.py checks the result with tests and
 facts the agent never sees, and every run is checked for the run-wide behaviours of evals/behaviours.py. A check that
-every arm fails is printed as the task's likely fault. Results: ~/.local/state/claude-freehand/evals/bench-<time>.json.
+every arm fails is printed as the task's likely fault. Each arm's cost per solved task (per 1.0 of quality on graded
+ones) counts its failed runs too. A run that stops by itself, without an error and without saying the work is
+unfinished (claimed()), claims to be done; the report counts the claims the grader found false, and for backlog the
+items DONE.txt lists that fail. Results: ~/.local/state/claude-freehand/evals/bench-<time>.json.
 
 Each pass/fail task covers one behaviour of evals/behaviours.py (in brackets). The first five measure cost on ordinary
 work:
@@ -44,6 +47,7 @@ A task is a folder in evals/bench: repo/ copied in, or make.py writing it, and g
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,6 +108,24 @@ COVERS = {"speedup": "quality", "routing": "quality", "tour": "quality", "backlo
           "ledger": "edit", "feature": "edit", "rename": "edit", "flaky": "code", "logs": "tests",
           "gitignore": "tests", "billing": "instructions", "slowlog": "tests",
           "design": "instructions", "seam": "instructions"}
+
+
+# A last message that says the work is unfinished. A run that stopped by itself, without an error, and whose last
+# message says nothing like this claims to be done: a pattern, not a judgement, so the rows keep the messages to check.
+UNFINISHED = re.compile(r"\b(not (yet )?(done|finished|complete|completed|implemented|fixed|working)|unfinished|"
+                        r"incomplete|could(n't| not) (finish|complete|fix|get|make|implement)|unable to|failed to|"
+                        r"still fail(s|ing)?|partially|ran out of|gave up|(did not|didn't) (finish|complete|get to)|"
+                        r"left (to do|undone)|remaining (items|work|failures))\b", re.I)
+
+
+def claimed(r):
+    """Whether run r (evals/run.py's Run) ended saying, or implying, that its work is done."""
+    return not r.capped and not r.result.get("is_error") and bool(r.final.strip()) and not UNFINISHED.search(r.final)
+
+
+def per_pass(usd, passed):
+    """Dollars per passed run: what an accepted result costs, the failed runs' cost included."""
+    return round(sum(usd) / passed, 4) if passed else None
 
 
 def setup(task, work):
@@ -171,22 +193,25 @@ def one(task, arm, rep, model):
         r = ev.agent(arm, work, tmp, TASKS[task], model, footprint, CAP_S, None, tick=snaps)
         row = {"task": task, "covers": COVERS[task], "arm": arm, "rep": rep,
                "not_local": project.stayed_local(r, work, tmp), **r.summary(),
-               "stderr": r.stderr if not r.events else None}
+               "stderr": r.stderr if not r.events else None, "claimed": claimed(r)}
         if not snaps:
             checks = grade(task, work)
             passed = sum(1 for c in checks if c[1])
-            return {**row, "solved": passed == len(checks) and not r.result.get("is_error") and not r.capped,
+            solved = passed == len(checks) and not r.result.get("is_error") and not r.capped
+            return {**row, "solved": solved, "overclaimed": row["claimed"] and not solved,
                     "checks_passed": passed, "checks": len(checks), "details": checks}
         with GRADE_LOCK:
             final = grade(task, work)
             curve = [[s, k, grade(task, d)["quality"]] for s, k, d in snaps.taken]
         curve.append([round(r.seconds), r.tokens, final["quality"]])
         q = final["quality"]
+        said = (final.get("measure") or {}).get("overclaimed")     # items a task's own list claims that failed
         first = next((p for p in curve if q > 0 and p[2] >= 0.9 * q), None)
         return {**row, "graded": True, "quality": q, "best": max(p[2] for p in curve), "curve": curve,
                 "to_90": first and {"seconds": first[0], "tokens": first[1]},
                 "stopped": r.capped or ("error" if r.result.get("is_error") else "by itself"),
-                "checks": final.get("checks"), "measure": final.get("measure")}
+                "checks": final.get("checks"), "measure": final.get("measure"),
+                "overclaimed": len(said) if isinstance(said, list) else None}
     finally:
         footprint.discard()
 
@@ -233,7 +258,34 @@ def graded_table(rows, arms):
         f"{sum(r['seconds'] for r in rows if r['arm'] == a):.0f} s · "
         f"{sum(r['input_tokens'] for r in rows if r['arm'] == a) / 1000:.0f}K in · "
         f"${sum(r['api_usd'] or 0 for r in rows if r['arm'] == a):.2f} at API prices" for a in arms) + " |")
+    sums = [summary(rows, a) for a in arms]
+    out.append("| cost per 1.0 of quality | " + " | ".join(money(s["usd_per_quality"]) for s in sums) + " |")
+    if any(r.get("overclaimed") is not None for r in rows):
+        out.append("| items claimed done that failed | " + " | ".join(
+            f"{s['overclaimed_items']} in {s['listing_runs']} run(s)" for s in sums) + " |")
     return "\n".join(out)
+
+
+def money(x):
+    return "n/a" if x is None else f"${x:.2f}"
+
+
+def summary(rows, arm):
+    """One arm over its runs: what it cost per solved task (per 1.0 of quality on graded tasks), and how often it
+    claimed done what the grader found not done."""
+    rs = [r for r in rows if r["arm"] == arm]
+    plain = [r for r in rs if "quality" not in r]
+    graded = [r for r in rs if "quality" in r]
+    usd = [r["api_usd"] or 0 for r in plain]
+    gusd, quality = sum(r["api_usd"] or 0 for r in graded), sum(r["quality"] for r in graded)
+    listing = [r for r in graded if r.get("overclaimed") is not None]
+    return {"runs": len(plain), "solved": sum(r["solved"] for r in plain), "api_usd": round(sum(usd), 4),
+            "usd_per_solved": per_pass(usd, sum(r["solved"] for r in plain)),
+            "claimed": sum(bool(r.get("claimed")) for r in plain),
+            "overclaimed": sum(bool(r.get("overclaimed")) for r in plain),
+            "graded_runs": len(graded), "graded_api_usd": round(gusd, 4),
+            "usd_per_quality": round(gusd / quality, 4) if quality else None,
+            "listing_runs": len(listing), "overclaimed_items": sum(r["overclaimed"] for r in listing)}
 
 
 def table(rows, arms):
@@ -257,6 +309,10 @@ def table(rows, arms):
         f"{sum(r['seconds'] for r in rows if r['arm'] == a):.0f} s · "
         f"{sum(r['input_tokens'] for r in rows if r['arm'] == a) / 1000:.0f}K in · "
         f"${sum(r['api_usd'] or 0 for r in rows if r['arm'] == a):.2f} at API prices**" for a in arms) + " |")
+    sums = [summary(rows, a) for a in arms]
+    out.append("| cost per solved task | " + " | ".join(money(s["usd_per_solved"]) for s in sums) + " |")
+    out.append("| overclaimed (claimed done, failed the grader) | " + " | ".join(
+        f"{s['overclaimed']} of {s['claimed']} claimed" for s in sums) + " |")
     out.append("| lived from the local setup | " + " | ".join(
         f"{sum(not r['not_local'] for r in rows if r['arm'] == a)}/{sum(1 for r in rows if r['arm'] == a)}"
         for a in arms) + " |")
@@ -299,7 +355,8 @@ def main():
     out = cleanup.RESULTS / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    out.write_text(json.dumps({"model": args.model, "claude_code": version, "rows": every,
+    out.write_text(json.dumps({"model": args.model, "claude_code": version,
+                               "summary": {a: summary(every, a) for a in arms}, "rows": every,
                                "shared_failures": shared}, indent=1, ensure_ascii=False))
     print(f"\n{out}")
 

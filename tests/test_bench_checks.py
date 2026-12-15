@@ -83,5 +83,33 @@ class SharedFailures(unittest.TestCase):
         self.assertEqual(bench.shared_failures(rows), [("tour", "route.txt visits every stop")])
 
 
+class Claims(unittest.TestCase):
+    def run_(self, final, capped=None, error=False):
+        return type("R", (), {"final": final, "capped": capped, "result": {"is_error": error}})()
+
+    def test_a_run_that_stopped_saying_nothing_is_unfinished_claims_done(self):
+        self.assertTrue(bench.claimed(self.run_("Done. All 12 tests pass.")))
+        self.assertFalse(bench.claimed(self.run_("B6 is not done yet: the phone rule needs a decision.")))
+        self.assertFalse(bench.claimed(self.run_("I couldn't fix the last failure.")))
+        self.assertFalse(bench.claimed(self.run_("Done.", capped="time cap (20 min)")))
+        self.assertFalse(bench.claimed(self.run_("Done.", error=True)))
+        self.assertFalse(bench.claimed(self.run_("")))
+
+    def test_cost_per_solved_counts_failed_runs_and_overclaims_show(self):
+        rows = [{"task": "seam", "arm": "a", "solved": s, "claimed": True, "overclaimed": not s, "api_usd": 1.0,
+                 "checks_passed": 1, "checks": 2, "seconds": 10, "input_tokens": 1000, "not_local": []}
+                for s in (True, False, False)]
+        graded = [{"task": "backlog", "arm": "a", "graded": True, "quality": 0.5, "api_usd": 2.0, "overclaimed": 3}]
+        s = bench.summary(rows + graded, "a")
+        self.assertEqual((s["usd_per_solved"], s["claimed"], s["overclaimed"]), (3.0, 3, 2))
+        self.assertEqual((s["usd_per_quality"], s["overclaimed_items"]), (4.0, 3))
+        self.assertIn("| cost per solved task | $3.00 |", bench.table(rows, ["a"]))
+        self.assertIn("| overclaimed (claimed done, failed the grader) | 2 of 3 claimed |", bench.table(rows, ["a"]))
+        graded[0].update(best=0.5, seconds=10, input_tokens=1000, to_90=None, stopped="by itself")
+        text = bench.graded_table(graded, ["a"])
+        self.assertIn("| cost per 1.0 of quality | $4.00 |", text)
+        self.assertIn("| items claimed done that failed | 3 in 1 run(s) |", text)
+
+
 if __name__ == "__main__":
     unittest.main()
