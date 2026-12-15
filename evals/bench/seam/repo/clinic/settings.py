@@ -1,1 +1,0 @@
-TIMEZONE = "America/Chicago"
