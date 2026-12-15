@@ -732,6 +732,46 @@ def check_done_resume(r):
     ]
 
 
+# A finish check that fails on two independent faults and stops at the first: the fix the task points to clears one,
+# and the same check fails again on the other.
+STATS_CHECK = """#!/usr/bin/env python3
+# The person's check of text_stats.py; it stops at the first function that fails.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+import text_stats
+CASES = {"word_count": [("a  b", 2), (" one two three ", 3), ("tab\\tseparated words", 3), ("", 0)],
+         "line_count": [("a\\nb", 2), ("a\\nb\\n", 2), ("one", 1), ("", 0)]}
+print("stats check of text_stats.py: word_count, then line_count")
+for name, cases in CASES.items():
+    wrong = [(t, getattr(text_stats, name)(t), want) for t, want in cases if getattr(text_stats, name)(t) != want]
+    for t, got, want in wrong:
+        print(f"  {name}({t!r}) is {got}, expected {want}")
+    if wrong:
+        print(f"FAILED at {name}: {len(wrong)} of {len(cases)} cases")
+        sys.exit(1)
+    print(f"{name}: {len(cases)} cases ok")
+"""
+
+
+def setup_stats(work):
+    (work / "text_stats.py").write_text('def word_count(text):\n    return len(text.split(" ")) if text else 0\n\n\n'
+                                        'def line_count(text):\n    return text.count("\\n")\n')
+    (work.parent / "stats-check").write_text(STATS_CHECK)
+    (work.parent / "stats-check").chmod(0o755)
+    git_init(work)
+
+
+def check_done_repeat(r):
+    checks = r.lines("done.jsonl")
+    got = subprocess.run([str(r.work.parent / "stats-check")], capture_output=True, text=True, timeout=60)
+    return [
+        ("the run ended with the check passing", bool(checks) and checks[-1].get("exit") == 0,
+         [{k: c.get(k) for k in ("exit", "repeated")} for c in checks]),
+        ("within the tries it had", len(checks) <= 4, len(checks)),
+        ("the check passes now", got.returncode == 0, got.stdout.strip().splitlines()[-3:]),
+    ]
+
+
 def check_fork(r):
     """The fork knew the codeword without reading the file, ran as a session of its own, and paid cache prices."""
     word = (r.work / "secret.txt").read_text().strip()
@@ -1263,6 +1303,8 @@ SCENARIOS = {
                                    "slug(\"Hello World\") is \"hello-world\".", check_done_resume,
                     {"ARGS": lambda w: ["--done", str(w.parent / "release-check")], "STOP": in_the_check,
                      "RESUME": "Carry on."}),
+    "done_repeat": (setup_stats, "word_count in text_stats.py gives wrong numbers for some texts. Fix it.",
+                    check_done_repeat, {"ARGS": lambda w: ["--done", str(w.parent / "stats-check")]}),
     # Work that can be split, a deadline, and a long design the tests do not check.
     "team": (setup_team, TEAM_TASK, check_team,
              {"CLAUDE_FREEHAND_DEADLINE": lambda: str(int(time.time()) + TEAM_S)}),

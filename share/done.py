@@ -4,10 +4,12 @@ each run of the check in done.jsonl of the run's log, with the lines that went, 
 
 A record waits in the run folder (done.rec) until the session hears of it or the run ends, so that a run stopped by a
 signal during or right after a failing check still keeps it, with delivered false. A later `--resume` of the session
-reads it from there (`note`).
+reads it from there (`note`). A failure after another in the same run says how many of its lines the previous
+one's had too (`repeated`), compared after stripping whitespace, empty lines left out.
 
   done.py check <run folder> <command> <exit> <seconds> <time> <times>
-                       the output in done.out of the run folder: done.msg (a failure's message) and done.rec
+                       the output in done.out of the run folder: done.msg (a failure's message) and done.rec;
+                       a failure's lines also in done.prev, for the next
   done.py deliver <run folder> <log folder or ''> <1 | 0>
                        done.rec to done.jsonl, with whether a failure's message reached the session
   done.py note <runs folder> <session id>
@@ -38,6 +40,12 @@ def fenced(lines: list) -> str:
     return "```\n" + "\n".join(lines) + "\n```"
 
 
+def repeated(lines: list, before: list) -> int:
+    """How many of these lines were in the previous failure's too."""
+    seen = {x.strip() for x in before if x.strip()}
+    return sum(1 for x in lines if x.strip() and x.strip() in seen)
+
+
 def check(run_dir: Path, command: str, code: int, seconds: int, n: int, times: int) -> None:
     lines = tail(run_dir / "done.out")
     record = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "command": command, "exit": code, "seconds": seconds,
@@ -45,6 +53,12 @@ def check(run_dir: Path, command: str, code: int, seconds: int, n: int, times: i
     if code:
         msg = (f"`{command}` exited {code} after {took(seconds)} (time {n} of {times} it comes back). "
                f"The last lines of its output:\n\n{fenced(lines)}")
+        prev = run_dir / "done.prev"
+        if prev.exists():
+            record["repeated"] = repeated(lines, prev.read_text(errors="replace").splitlines())
+            msg += (f"\n\n{record['repeated']} of these lines {'was' if record['repeated'] == 1 else 'were'} also in "
+                    "the previous failure.")
+        prev.write_text("\n".join(lines) + "\n", encoding="utf-8")
         (run_dir / "done.msg").write_text(msg + "\n", encoding="utf-8")
     tmp = run_dir / ".done.rec"
     tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")

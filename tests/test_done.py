@@ -142,6 +142,27 @@ class Kept(Done):
         self.assertEqual(calls[0][calls[0].index("-p") + 1], "go on")
 
 
+class Repeated(Done):
+    """A failure after another in the same run says how many of its lines the previous one's had too."""
+
+    def test_counted_in_the_message_and_the_record(self):
+        check = ("n=$(cat n 2>/dev/null || echo 0); echo $((n + 1)) > n; "
+                 "if [ $n = 0 ]; then printf 'a\\nb\\n  c  \\n\\n'; else printf 'a\\n\\nc\\nd\\na\\n'; fi; exit 1")
+        _, calls = self.launch("-p", "x", "--done", check, "--done-tries", "2")
+        first, second = calls[1][-1], calls[2][-1]
+        self.assertNotIn("previous failure", first)
+        self.assertTrue(second.endswith("```\n\n3 of these lines were also in the previous failure."), second)
+        (log,) = runs(self.home).iterdir()
+        records = [json.loads(x) for x in (log / "done.jsonl").read_text().splitlines()]
+        self.assertEqual([r.get("repeated") for r in records], [None, 3, 4])
+
+    def test_lines_match_once_stripped_and_empty_ones_do_not_count(self):
+        sys.path.insert(0, str(ROOT / "share"))
+        import done
+        self.assertEqual(done.repeated(["  x", "", "y", "z "], ["x ", "", "z"]), 2)
+        self.assertEqual(done.repeated(["", " "], ["", " "]), 0)
+
+
 class Report(Sandbox):
     def test_a_problem_reaches_the_summary_and_the_person(self):
         self.link("claude-freehand")
