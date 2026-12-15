@@ -40,7 +40,7 @@ claude-freehand undo                              # put back what the last turn 
 ```
 
 When a run ends, it says what it cost against Claude Code, for example:
-`claude-freehand: $1.62, 11 min; ~52% cheaper and 13% faster than Claude Code (est.)`
+`claude-freehand: $1.62, 11 min; ~49% cheaper and 11% faster than Claude Code (est.)`
 
 ## What changes
 
@@ -85,6 +85,7 @@ scripts in files.
 - [Features](docs/features.md): the meter, handoff, workers, undo, MCP, results, questions, limits
 - [Using it on a project](docs/using-on-a-project.md): what carries over, UI checks, wikis, workers
 - [How it works](docs/how-it-works.md): every flag, one turn, the evals
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 
 MIT, see [LICENSE](LICENSE). Parts adapted from Freehand (MIT, Microsoft): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
