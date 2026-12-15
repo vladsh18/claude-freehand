@@ -3,6 +3,7 @@ import os
 import shlex
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from support import ROOT, Sandbox
@@ -290,6 +291,13 @@ if os.environ.get("STUB_OUTPUT") and "--session-id" in sys.argv:       # a trans
     with open(os.path.join(folder, sid + ".jsonl"), "w") as f:
         f.write(json.dumps({"type": "assistant", "message": {"id": sid, "model": "claude-opus-5-5", "usage": {
             "output_tokens": int(os.environ["STUB_OUTPUT"])}}}) + "\n")
+if int(os.environ.get("STUB_OUTPUT") or 0) and "--resume" in sys.argv:         # a resumed session's turn of this run
+    from datetime import datetime, timezone
+    sid = sys.argv[sys.argv.index("--resume") + 1]
+    with open(os.path.join(os.environ["HOME"], ".claude", "projects", "-w", sid + ".jsonl"), "a") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(), "message": {
+            "id": sid + "-now", "model": "claude-opus-5-5",
+            "usage": {"output_tokens": int(os.environ["STUB_OUTPUT"])}}}) + "\n")
 calls = len(open(os.environ["STUB_LOG"] + "l").read().splitlines())
 if calls <= int(os.environ.get("STUB_HANDOFFS", "0")) and "CLAUDE_FREEHAND_RUN_DIR" in os.environ:
     open(os.path.join(os.environ["CLAUDE_FREEHAND_RUN_DIR"], "handoff"), "w").write(f"handed over {calls}")
@@ -348,6 +356,19 @@ class Handoff(Sandbox):
         self.assertEqual(budgets, ["5", "3.0", "1.0"])
         self.assertIn("budget is spent", proc.stderr)
         self.assertEqual(calls[1].count("--settings"), 1)               # the launcher's file, yours inside it
+
+    def test_a_resumed_sessions_earlier_spending_is_not_this_runs(self):
+        folder = self.home / ".claude" / "projects" / "-w"
+        folder.mkdir(parents=True, exist_ok=True)
+        hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        (folder / "old-1.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": hour_ago, "message": {
+            "id": "earlier", "model": "claude-opus-5-5", "usage": {"output_tokens": 100000}}}) + "\n")   # $2 before
+        proc, calls = self.launch("--resume", "old-1", "--max-budget-usd", "5", "-p", "the task", handoffs=1,
+                                  output=100000)                                  # $2 now, $2 in the handoff's
+        self.assertEqual([call[call.index("--max-budget-usd") + 1] for call in calls], ["5", "3.0"])
+        runs = self.home / ".local" / "state" / "claude-freehand" / "runs"
+        data = json.loads(next(runs.glob("*/summary.json")).read_text())
+        self.assertEqual((data["cost_usd"], data["budget"]["family_cost_usd"]), (4.0, 4.0))
 
     def test_says_what_claude_code_would_likely_have_taken(self):
         proc, calls = self.launch("-p", "the task", output=100000)

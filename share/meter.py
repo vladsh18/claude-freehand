@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """claude-freehand's meter: after each turn that runs a tool, one line the model sees (PostToolUse additionalContext)
-with the turn, the context size and the window, the session's cost at API prices (its tokens, for a model without
-prices) with, given --max-budget-usd, what is left of the budget the run shares with the runs started from its commands,
-and the elapsed time with the part of it spent in commands (the rest is the model's turns), read from the transcript;
-then, when they are there, the time left before the run's deadline, the workers (runs started from this one's commands)
-with what they cost, and the jobs commands left running, each named once when it ends (share/family.py). It must never
-break the loop, so any failure prints nothing; with the run log on, each line or failure also goes to meter.log. In an
-interactive session (CLAUDE_FREEHAND_PROGRESS=1) the line also says when the person has heard nothing for 5 replies or
-60 seconds, at most 3 times per message of theirs, as Freehand's progress reminders."""
+with the turn, the context size and the window, the session's cost at API prices since the run started (its tokens, for
+a model without prices) with, given --max-budget-usd, what is left of the budget the run shares with the runs started
+from its commands, and the elapsed time with the part of it spent in commands (the rest is the model's turns), read from
+the transcript; then, when they are there, the time left before the run's deadline, the workers (runs started from this
+one's commands) with what they cost, and the jobs commands left running, each named once when it ends (share/family.py).
+It must never break the loop, so any failure prints nothing; with the run log on, each line or failure also goes to
+meter.log. In an interactive session (CLAUDE_FREEHAND_PROGRESS=1) the line also says when the person has heard nothing
+for 5 replies or 60 seconds, at most 3 times per message of theirs, as Freehand's progress reminders."""
 import json
 import os
 import sys
@@ -198,14 +198,15 @@ def main(event: dict) -> None:
     call_id = str(event.get("tool_use_id") or "")
     usages, models, first, turn = {}, {}, None, None  # a message is written once per content block: one usage per id
     records = []
-    # A fork's transcript starts with a copy of the conversation it was forked from: that is the other's spending.
-    forked = float(os.environ.get("CLAUDE_FREEHAND_FORKED_AT") or 0)
+    # A fork's transcript starts with a copy of the conversation it was forked from, a resumed session's with its
+    # earlier runs: that spending is theirs.
+    own_from = float(os.environ.get("CLAUDE_FREEHAND_SINCE") or 0)
     for line in read(event["transcript_path"], call_id):
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if forked and rec.get("timestamp") and stamp(rec) < forked:
+        if own_from and rec.get("timestamp") and stamp(rec) < own_from:
             continue
         records.append(rec)
         if first is None and rec.get("timestamp"):

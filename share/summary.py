@@ -6,6 +6,7 @@
   summary.py left <dollars> <family run folder> [<session id>...]
                                        what is left of a family's budget; with the sessions of that run, their cost is
                                        read from their transcripts rather than from what its meter last recorded
+  (spent and left count a session's records from CLAUDE_FREEHAND_SINCE on, when it is set: a fork or a resumed session)
 
 Per session (the first and one per handoff): turns, input tokens with the cached share, output tokens, the context at
 the end, the cost at API prices (meter.py's), minutes; read from Claude Code's transcripts. From commands.log: how
@@ -41,7 +42,7 @@ def stamp(text: str) -> float:
 
 def session(sid: str, since: float = 0.0) -> dict:
     """One session's totals; with since, only what it recorded from then on (a fork's copy of the conversation it was
-    forked from is older, and is that conversation's)."""
+    forked from is older, and is that conversation's; so are a resumed session's earlier runs)."""
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     found = sorted((config / "projects").glob(f"*/{sid}.jsonl"))
     out = {"id": sid, "transcript": str(found[0]) if found else None}
@@ -150,8 +151,8 @@ def summary(log: Path, ended: str) -> dict:
         pass
     ids = [launch.get("session_id") or log.name] + [h.get("to") for h in lines(log / "handoffs.log") if h.get("to")]
     commands = [c for c in lines(log / "commands.log") if not c.get("refused")]    # refused: never ran
-    forked = float(launch.get("env", {}).get("CLAUDE_FREEHAND_FORKED_AT") or 0)
-    sessions = [session(s, forked if i == 0 else 0.0) for i, s in enumerate(ids)]
+    since = float(launch.get("env", {}).get("CLAUDE_FREEHAND_SINCE") or 0)        # a fork or a resumed session
+    sessions = [session(s, since if i == 0 else 0.0) for i, s in enumerate(ids)]
     run_dir = launch.get("run_dir")
     keys = ("session", "cwd", "log", "run_dir", "running", "cost_usd")
     workers = [{**{k: w.get(k) for k in keys}, **brief(w.get("log"))}
@@ -260,14 +261,17 @@ def main() -> None:
         if line and not os.environ.get("CLAUDE_FREEHAND_PARENT_RUN_DIR"):     # a worker's would reach its parent's context
             print(line, file=sys.stderr)
         return
+    # Called by the launcher of the run whose sessions these are: a fork's or a resumed session's older records are
+    # another run's spending.
+    since = float(os.environ.get("CLAUDE_FREEHAND_SINCE") or 0)
     if sys.argv[1:2] == ["left"]:
         cap, root, ids = float(sys.argv[2]), sys.argv[3], sys.argv[4:]
-        spend = (sum(session(s).get("cost_usd") or 0 for s in ids) + sum(w["cost_usd"] for w in family.workers(root))
-                 if ids else family.family_spent(root))
+        spend = (sum(session(s, since).get("cost_usd") or 0 for s in ids)
+                 + sum(w["cost_usd"] for w in family.workers(root)) if ids else family.family_spent(root))
         print(max(0, round(cap - spend, 4)))
         return
     if sys.argv[1:2] == ["spent"]:
-        print(round(sum(session(s).get("cost_usd") or 0 for s in sys.argv[2:]), 4))
+        print(round(sum(session(s, since).get("cost_usd") or 0 for s in sys.argv[2:]), 4))
         return
     log = Path(sys.argv[1])
     data = summary(log, sys.argv[2] if len(sys.argv) > 2 else "")

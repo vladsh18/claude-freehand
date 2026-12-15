@@ -531,7 +531,7 @@ class Fork(Sandbox):
         self.assertEqual(argv[argv.index("--resume") + 1], "parent-1")
         launch = json.loads((runs(self.home) / own / "launch.json").read_text())
         self.assertEqual(launch["session_id"], own)
-        self.assertLessEqual(abs(float(env["CLAUDE_FREEHAND_FORKED_AT"]) - time.time()), 30)
+        self.assertLessEqual(abs(float(env["CLAUDE_FREEHAND_SINCE"]) - time.time()), 30)
 
     def test_a_fork_named_by_session_id_keeps_that_name(self):
         call = self.launch("--resume", "parent-1", "--fork-session", "--session-id", "named-2", "-p", "task")
@@ -542,7 +542,7 @@ class Fork(Sandbox):
         call = self.launch("--resume", "parent-1", "-p", "task")
         self.assertNotIn("--session-id", call["argv"])
         self.assertEqual(call["env"]["CLAUDE_FREEHAND_SESSION"], "parent-1")
-        self.assertNotIn("CLAUDE_FREEHAND_FORKED_AT", call["env"])
+        self.assertLessEqual(abs(float(call["env"]["CLAUDE_FREEHAND_SINCE"]) - time.time()), 30)   # its runs before
 
     def test_the_prompt_describes_it(self):
         argv = self.launch("-p", "task")["argv"]
@@ -569,7 +569,7 @@ class Fork(Sandbox):
         at = time.time() - 60
         event = json.dumps({"transcript_path": str(self.copied(at)), "tool_use_id": "m-new"})
         out = subprocess.run(["python3", str(METER)], input=event, capture_output=True, text=True,
-                             env={**self.env, "CLAUDE_FREEHAND_FORKED_AT": str(at)})
+                             env={**self.env, "CLAUDE_FREEHAND_SINCE": str(at)})
         line = json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[meter] turn 1 ·", line)
         self.assertIn("$1.00", line)
@@ -581,7 +581,7 @@ class Fork(Sandbox):
         for d in (log, run, wlog):
             d.mkdir()
         (log / "launch.json").write_text(json.dumps({"session_id": "fork-1", "run_dir": str(run), "env": {
-            "CLAUDE_FREEHAND_FORKED_AT": str(at)}}))
+            "CLAUDE_FREEHAND_SINCE": str(at)}}))
         (wlog / "launch.json").write_text(json.dumps({"args": ["--resume", "fork-1", "--fork-session", "-p", "do x"]}))
         family.append(run / "children.jsonl", {"run_dir": str(self.tmp / "wrun"), "session": "w1", "log": str(wlog),
                                                "cwd": "/w", "pid": 1, "pgid": 1, "start": "never"})

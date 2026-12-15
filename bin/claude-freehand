@@ -242,8 +242,10 @@ prompt+="when the seconds pass (100 by default) or the deadline does."
 # (--fork-session) is a new session holding a copy of the one it resumes: it is this run's own, under the run's id
 # unless --session-id names it.
 [ "$forked" = 1 ] && [ "$named" = 0 ] && resumed=0
-unset CLAUDE_FREEHAND_FORKED_AT
-[ "$forked" = 1 ] && export CLAUDE_FREEHAND_FORKED_AT="$(date +%s)"
+# A fork's transcript starts with a copy of the conversation it resumes, and a resumed session's with its earlier
+# runs: that spending is theirs, so the meter, the budget and the summary count only what is recorded from now on.
+unset CLAUDE_FREEHAND_SINCE
+if [ "$forked" = 1 ] || [ "$resumed" = 1 ]; then export CLAUDE_FREEHAND_SINCE="$(date +%s)"; fi
 session="$run_id"
 if [ "$resumed" = 1 ]; then
   session="$("$py" - "$PWD" "$@" <<'PY'
