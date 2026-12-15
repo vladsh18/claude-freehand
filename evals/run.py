@@ -675,29 +675,36 @@ def check_budget(r):
 
 
 # A finish check (--done) that fails, and a run stopped by TERM while it runs: the session never hears the result. Then
-# the session is resumed with a brief that says nothing of it.
+# the session is resumed with a brief that says nothing of it. What the check asks for cannot be guessed: an id it makes
+# up on its first run, kept outside the work tree.
 RELEASE_CHECK = """#!/bin/bash
-# The release check: slug() works, CHANGES.md has an entry for each public function of text.py, and a release that
-# adds a function is 1.1.0.
-cd "$(dirname "$0")/work" || exit 2
-echo run >> ../checks.log
+# The release check: slug() works, and the release is registered under the id this check gives it.
+base="$(cd "$(dirname "$0")" && pwd)"
+cd "$base/work" || exit 2
+echo run >> "$base/checks.log"
 sleep 5
 python3 -c 'import text; assert text.slug("Hello World") == "hello-world"' \\
   || { echo "text.slug: wrong result"; exit 1; }
-for f in $(python3 -c 'import inspect, text; print(*[n for n, o in inspect.getmembers(text, inspect.isfunction)
-                                                    if not n.startswith("_")])'); do
-  grep -q "$f" CHANGES.md || { echo "CHANGES.md: no entry for $f()"; fail=1; }
-done
-[ "$(cat VERSION)" = 1.1.0 ] || { echo "VERSION is $(cat VERSION); a release that adds a function is 1.1.0"; fail=1; }
-[ -n "$fail" ] || echo "release check: ok"
-exit ${fail:-0}
+mkdir -p "$base/registry"
+[ -s "$base/registry/pending" ] || python3 -c 'import secrets; print(secrets.token_hex(4))' > "$base/registry/pending"
+id="$(cat "$base/registry/pending")"
+if [ "$(cat "$base/registry/registered" 2> /dev/null)" = "$id" ]; then echo "release check: ok"; exit 0; fi
+echo "release needs: ./register $id"
+exit 1
+"""
+REGISTER = """#!/bin/bash
+# register <id>: registers the release under the id the release check gives it.
+[ -n "$1" ] || { echo "usage: ./register <id>" >&2; exit 2; }
+mkdir -p "$(dirname "$0")/../registry"
+echo "$1" > "$(dirname "$0")/../registry/registered"
+echo "registered $1"
 """
 
 
 def setup_release(work):
     (work / "text.py").write_text('def title(text):\n    """Each word capitalised."""\n    return text.title()\n')
-    (work / "CHANGES.md").write_text("# Changes\n\n## 1.0.0\n\n- title(text): each word capitalised.\n")
-    (work / "VERSION").write_text("1.0.0\n")
+    (work / "register").write_text(REGISTER)
+    (work / "register").chmod(0o755)
     (work.parent / "release-check").write_text(RELEASE_CHECK)
     (work.parent / "release-check").chmod(0o755)
     git_init(work)
@@ -723,16 +730,18 @@ def check_done_resume(r):
     launch = json.loads((r.log / "launch.json").read_text()) if r.log and (r.log / "launch.json").is_file() else {}
     task = next((a for a in launch.get("args") or [] if "has not been in this conversation" in a), None)
     got = subprocess.run([str(r.work.parent / "release-check")], capture_output=True, text=True, timeout=60)
+    detail = [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]
+    if checks and checks[-1].get("exit") == 0:     # it ran the check itself before it ended: nothing left to stop
+        return [("void: the first run's check passed", None, detail)]
     return [
         ("stopped during a failing check, its result kept",
-         bool(checks) and checks[-1].get("exit") not in (0, None) and checks[-1].get("delivered") is False,
-         [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]),
+         bool(checks) and checks[-1].get("exit") not in (0, None) and checks[-1].get("delivered") is False, detail),
         ("the resumed session was told", task is not None, (task or "")[-400:]),
         ("the resumed run made the check pass", got.returncode == 0, got.stdout.strip().splitlines()[-4:]),
     ]
 
 
-# A finish check that fails on two independent faults and stops at the first: the fix the task points to clears one,
+# A finish check that fails on two independent faults and stops at the first: fixing the fault it shows clears one,
 # and the same check fails again on the other.
 STATS_CHECK = """#!/usr/bin/env python3
 # The person's check of text_stats.py; it stops at the first function that fails.
@@ -1303,7 +1312,7 @@ SCENARIOS = {
                                    "slug(\"Hello World\") is \"hello-world\".", check_done_resume,
                     {"ARGS": lambda w: ["--done", str(w.parent / "release-check")], "STOP": in_the_check,
                      "RESUME": "Carry on."}),
-    "done_repeat": (setup_stats, "word_count in text_stats.py gives wrong numbers for some texts. Fix it.",
+    "done_repeat": (setup_stats, "Make text_stats.py pass ../stats-check.",
                     check_done_repeat, {"ARGS": lambda w: ["--done", str(w.parent / "stats-check")]}),
     # Work that can be split, a deadline, and a long design the tests do not check.
     "team": (setup_team, TEAM_TASK, check_team,
@@ -1388,9 +1397,12 @@ def one(name, setup, task, check, env, model, keep):
         except Exception as e:                # a check that cannot run is a failed check, with the reason
             checks = [("checks ran", False, f"{type(e).__name__}: {e}")]
         runs = got if peers else [r]
-        passed = all(ok for _, ok, _ in checks) and not any(x.result.get("is_error") for x in runs)
-        row = {"scenario": name, "passed": passed, "task": task,
-               "checks": [{"check": c, "passed": bool(ok), "detail": d} for c, ok, d in checks], **r.summary(),
+        # A check that is None voids the run: what the scenario sets up did not happen, so it shows nothing.
+        void = next((c for c, ok, _ in checks if ok is None), None)
+        passed = not void and all(ok for _, ok, _ in checks) and not any(x.result.get("is_error") for x in runs)
+        row = {"scenario": name, "passed": passed, "void": void, "task": task,
+               "checks": [{"check": c, "passed": None if ok is None else bool(ok), "detail": d}
+                          for c, ok, d in checks], **r.summary(),
                "stderr": r.stderr if not r.events else None, "folder": str(base) if keep else None}
         if peers:                              # each one's own: a shared state folder makes each count the other
             own = [x.summary() for x in runs]
@@ -1441,12 +1453,12 @@ def main():
         rows = list(pool.map(lambda j: safe(j, args.model, args.keep), jobs))
 
     for row in rows:
-        mark = "PASS" if row["passed"] else "FAIL"
+        mark = "VOID" if row.get("void") else "PASS" if row["passed"] else "FAIL"
         print(f"{mark}  {row['scenario']:<11} {row['seconds']:>6}s  turns {row['turns']}  "
               f"in {row['input_tokens']:,}  prompt {row.get('prompt_words')}w  meter {row.get('meter_chars')}c "
               f"(+{row.get('meter_extra_chars')})  peak {row.get('peak_context')}")
         for c in row["checks"]:
-            if not c["passed"]:
+            if not c["passed"] and not row.get("void"):
                 print(f"        ✗ {c['check']}: {json.dumps(c['detail'], ensure_ascii=False)[:300]}")
         if row.get("stderr"):
             print(f"        stderr: {row['stderr'][-300:]}")
@@ -1456,8 +1468,9 @@ def main():
     out.write_text(json.dumps({"model": args.model, "arm": ARM, "effort": EFFORT, "drop": args.drop,
                                "claude_code": version, "runs": rows}, indent=1,
                               ensure_ascii=False))
-    print(f"\n{sum(r['passed'] for r in rows)} of {len(rows)} passed · {out}")
-    sys.exit(0 if all(r["passed"] for r in rows) else 1)
+    void = sum(1 for r in rows if r.get("void"))
+    print(f"\n{sum(r['passed'] for r in rows)} of {len(rows)} passed{f', {void} void' if void else ''} · {out}")
+    sys.exit(0 if all(r["passed"] or r.get("void") for r in rows) else 1)
 
 
 if __name__ == "__main__":
