@@ -29,7 +29,7 @@ Needs Claude Code signed in with Opus access, macOS or Linux with `git`, and Pyt
 ([details](docs/features.md#requirements-and-commands)).
 
 ```bash
-git clone https://github.com/VladShumlin/claude-freehand && cd claude-freehand && ./install.sh
+git clone https://github.com/vladsh18/claude-freehand && cd claude-freehand && ./install.sh
 ```
 
 ```bash

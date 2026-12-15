@@ -8,7 +8,7 @@ What the launcher adds around the unmodified `claude`, in more detail than the [
 Nothing to `pip install`.
 
 ```bash
-git clone https://github.com/VladShumlin/claude-freehand && cd claude-freehand
+git clone https://github.com/vladsh18/claude-freehand && cd claude-freehand
 ./install.sh                    # links claude-freehand into ~/.local/bin; ./uninstall.sh removes it
 ```
 
