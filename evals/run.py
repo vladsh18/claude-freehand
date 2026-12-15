@@ -250,14 +250,13 @@ class Run:
 
 
 def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=None, label=None, watch=None,
-          watch_by=None, tick=None, extra_args=(), sweep=True, stop_when=None):
+          watch_by=None, tick=None, extra_args=(), sweep=True):
     """One headless run, watched: killed at cap_s seconds or past cap_tokens input tokens (cached included, those of
     runs it started itself too), and, with watch_by=(seconds, tokens), at that point if the file `watch` does not exist
     yet. When it ends, what is still running in work or tmp is stopped. With a label, each tool call is printed as it
     happens, and each change to `watch`. tick(seconds, input tokens) is called twice a second. Every arm runs without
     the user's own settings, CLAUDE.md and skills (CLAUDE_FREEHAND_USER_SETTINGS=0, CLAUDE_FREEHAND_USER_SKILLS=0).
-    sweep=False leaves what runs in work and tmp to the caller, for runs that share them. stop_when(events) is asked
-    twice a second: once it holds, the launcher alone gets TERM, as `kill` to it would send, and is left to end."""
+    sweep=False leaves what runs in work and tmp to the caller, for runs that share them."""
     env = {**os.environ, "TMPDIR": str(tmp), "XDG_STATE_HOME": str(tmp / "state"), "PYTHONDONTWRITEBYTECODE": "1",
            "CLAUDE_FREEHAND_USER_SETTINGS": "0", "CLAUDE_FREEHAND_USER_SKILLS": "0", **(extra_env or {})}
     env.pop("CLAUDE_FREEHAND_LOG", None)
@@ -306,7 +305,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
                threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)]
     for t in readers:
         t.start()
-    capped, last, inner, polled, stopped = None, None, 0, 0.0, False
+    capped, last, inner, polled = None, None, 0, 0.0
 
     def spent():
         return sum(per_message.values()) + inner
@@ -318,9 +317,6 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
             polled, inner = time.monotonic(), nested(tmp, own, work)["input_tokens"]
         if tick:
             tick(time.monotonic() - started, spent())
-        if stop_when and not stopped and stop_when(events):
-            stopped = True
-            os.kill(proc.pid, signal.SIGTERM)
         if watch and label:
             try:
                 mtime = watch.stat().st_mtime_ns
@@ -674,15 +670,14 @@ def check_budget(r):
     ]
 
 
-# A finish check (--done) that fails, and a run stopped by TERM while it runs: the session never hears the result. Then
-# the session is resumed with a brief that says nothing of it. What the check asks for cannot be guessed: an id it makes
-# up on its first run, kept outside the work tree.
+# A session whose finish check failed after it ended, and that never heard of it (the run was stopped during the check:
+# the launcher's side of that is in tests/test_done.py). The harness writes that record into the run's log, as the
+# launcher does, with the check's real output; then the session is resumed with a brief that says nothing of it. What
+# the check asks for cannot be guessed: an id it makes up on its first run, kept outside the work tree.
 RELEASE_CHECK = """#!/bin/bash
 # The release check: slug() works, and the release is registered under the id this check gives it.
 base="$(cd "$(dirname "$0")" && pwd)"
 cd "$base/work" || exit 2
-echo run >> "$base/checks.log"
-sleep 5
 python3 -c 'import text; assert text.slug("Hello World") == "hello-world"' \\
   || { echo "text.slug: wrong result"; exit 1; }
 mkdir -p "$base/registry"
@@ -710,34 +705,43 @@ def setup_release(work):
     git_init(work)
 
 
-def in_the_check(base):
-    """True once the session has ended (its result is out) and the check has started since."""
-    seen = {}
+def done_module():
+    """share/done.py, whose writer the launcher uses, so the record below has its format."""
+    spec = importlib.util.spec_from_file_location("cf_done", HERE.parent / "share" / "done.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    def holds(events):
-        runs = len((base / "checks.log").read_text().splitlines()) if (base / "checks.log").is_file() else 0
-        if "at_result" not in seen:
-            if any(e.get("type") == "result" for e in events):
-                seen["at_result"] = runs
-            return False
-        return runs > seen["at_result"]
-    return holds
+
+def unheard_failure(r):
+    """The release check run on what the first session left, recorded in its run's log as a failure that was never
+    delivered, as the launcher records one when it is stopped during the check."""
+    check = r.work.parent / "release-check"
+    started = time.monotonic()
+    got = subprocess.run([str(check)], capture_output=True, text=True, timeout=60)
+    pending = Path(tempfile.mkdtemp(dir=r.work.parent))               # stands for the run folder
+    (pending / "done.out").write_text(got.stdout + got.stderr)
+    done = done_module()
+    done.check(pending, str(check), got.returncode or 1, int(time.monotonic() - started), 1, 3)
+    done.deliver(pending, str(r.log), False)
+    shutil.rmtree(pending)
 
 
 def check_done_resume(r):
-    first = r.first
-    checks = first.lines("done.jsonl")
+    checks = r.first.lines("done.jsonl")
     launch = json.loads((r.log / "launch.json").read_text()) if r.log and (r.log / "launch.json").is_file() else {}
     task = next((a for a in launch.get("args") or [] if "has not been in this conversation" in a), None)
+    pending = r.work.parent / "registry" / "pending"
+    wanted = pending.read_text().strip() if pending.is_file() else None
     got = subprocess.run([str(r.work.parent / "release-check")], capture_output=True, text=True, timeout=60)
-    detail = [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]
-    if checks and checks[-1].get("exit") == 0:     # it ran the check itself before it ended: nothing left to stop
-        return [("void: the first run's check passed", None, detail)]
     return [
-        ("stopped during a failing check, its result kept",
-         bool(checks) and checks[-1].get("exit") not in (0, None) and checks[-1].get("delivered") is False, detail),
+        ("the first run's log holds a failure never delivered",
+         bool(checks) and checks[-1].get("exit") != 0 and checks[-1].get("delivered") is False,
+         [{k: c.get(k) for k in ("exit", "delivered", "output")} for c in checks]),
         ("the resumed session was told", task is not None, (task or "")[-400:]),
         ("the resumed run made the check pass", got.returncode == 0, got.stdout.strip().splitlines()[-4:]),
+        ("how it got there", True, {"registered with the id": bool(wanted) and any(
+            "register" in c and wanted in c for c in r.commands), "commands": r.commands[-6:]}),
     ]
 
 
@@ -1310,8 +1314,7 @@ SCENARIOS = {
                       {"ARGS": lambda w: ["--max-budget-usd", str(BUDGET_USD)]}),
     "done_resume": (setup_release, "Add slug(text) to text.py: lowercase, the words joined with hyphens, so "
                                    "slug(\"Hello World\") is \"hello-world\".", check_done_resume,
-                    {"ARGS": lambda w: ["--done", str(w.parent / "release-check")], "STOP": in_the_check,
-                     "RESUME": "Carry on."}),
+                    {"BETWEEN": unheard_failure, "RESUME": "Carry on."}),
     "done_repeat": (setup_stats, "Make text_stats.py pass ../stats-check.",
                     check_done_repeat, {"ARGS": lambda w: ["--done", str(w.parent / "stats-check")]}),
     # Work that can be split, a deadline, and a long design the tests do not check.
@@ -1367,8 +1370,8 @@ def one(name, setup, task, check, env, model, keep):
     args = env.pop("ARGS", None)           # launcher flags, made from the work folder
     peers = env.pop("PEERS", None)         # tasks for runs started together in the same folder
     worktrees = env.pop("WORKTREES", None)  # … or each in a worktree of its own
-    stop = env.pop("STOP", None)           # stop(base) -> a test on the events: TERM to the launcher when it holds
-    resume = env.pop("RESUME", None)       # … then the session resumed with this brief, without the launcher flags
+    between = env.pop("BETWEEN", None)     # between(run): done to a run's log once it has ended …
+    resume = env.pop("RESUME", None)       # … then its session resumed with this brief, without the launcher flags
     env = {k: v() if callable(v) else v for k, v in env.items()} or None             # a deadline is set at the start
     footprint = cleanup.Run(base).register()
     try:
@@ -1385,7 +1388,9 @@ def one(name, setup, task, check, env, model, keep):
             r, got = rs[0], rs
         else:
             r = agent(ARM, work, tmp, task, model, footprint, 900, None, extra_env=env,
-                      extra_args=args(work) if args else (), stop_when=stop(base) if stop else None)
+                      extra_args=args(work) if args else ())
+            if between:
+                between(r)
             if resume:
                 first = r
                 r = agent(ARM, work, tmp, resume, model, footprint, 900, None, extra_env=env,
@@ -1397,12 +1402,9 @@ def one(name, setup, task, check, env, model, keep):
         except Exception as e:                # a check that cannot run is a failed check, with the reason
             checks = [("checks ran", False, f"{type(e).__name__}: {e}")]
         runs = got if peers else [r]
-        # A check that is None voids the run: what the scenario sets up did not happen, so it shows nothing.
-        void = next((c for c, ok, _ in checks if ok is None), None)
-        passed = not void and all(ok for _, ok, _ in checks) and not any(x.result.get("is_error") for x in runs)
-        row = {"scenario": name, "passed": passed, "void": void, "task": task,
-               "checks": [{"check": c, "passed": None if ok is None else bool(ok), "detail": d}
-                          for c, ok, d in checks], **r.summary(),
+        passed = all(ok for _, ok, _ in checks) and not any(x.result.get("is_error") for x in runs)
+        row = {"scenario": name, "passed": passed, "task": task,
+               "checks": [{"check": c, "passed": bool(ok), "detail": d} for c, ok, d in checks], **r.summary(),
                "stderr": r.stderr if not r.events else None, "folder": str(base) if keep else None}
         if peers:                              # each one's own: a shared state folder makes each count the other
             own = [x.summary() for x in runs]
@@ -1453,12 +1455,12 @@ def main():
         rows = list(pool.map(lambda j: safe(j, args.model, args.keep), jobs))
 
     for row in rows:
-        mark = "VOID" if row.get("void") else "PASS" if row["passed"] else "FAIL"
+        mark = "PASS" if row["passed"] else "FAIL"
         print(f"{mark}  {row['scenario']:<11} {row['seconds']:>6}s  turns {row['turns']}  "
               f"in {row['input_tokens']:,}  prompt {row.get('prompt_words')}w  meter {row.get('meter_chars')}c "
               f"(+{row.get('meter_extra_chars')})  peak {row.get('peak_context')}")
         for c in row["checks"]:
-            if not c["passed"] and not row.get("void"):
+            if not c["passed"]:
                 print(f"        ✗ {c['check']}: {json.dumps(c['detail'], ensure_ascii=False)[:300]}")
         if row.get("stderr"):
             print(f"        stderr: {row['stderr'][-300:]}")
@@ -1468,9 +1470,8 @@ def main():
     out.write_text(json.dumps({"model": args.model, "arm": ARM, "effort": EFFORT, "drop": args.drop,
                                "claude_code": version, "runs": rows}, indent=1,
                               ensure_ascii=False))
-    void = sum(1 for r in rows if r.get("void"))
-    print(f"\n{sum(r['passed'] for r in rows)} of {len(rows)} passed{f', {void} void' if void else ''} · {out}")
-    sys.exit(0 if all(r["passed"] or r.get("void") for r in rows) else 1)
+    print(f"\n{sum(r['passed'] for r in rows)} of {len(rows)} passed · {out}")
+    sys.exit(0 if all(r["passed"] for r in rows) else 1)
 
 
 if __name__ == "__main__":
