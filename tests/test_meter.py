@@ -47,6 +47,12 @@ class Meter(Sandbox):
         self.assertTrue(line.startswith("[meter] turn 1 · context 50.0K of 1M · $1.00 · 3"), line)
         self.assertNotIn("session in", line)
 
+    def test_knows_the_prices_of_opus_5_6(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text(assistant("m1", "c1", 0, 0, 0, 50_000, start, model="claude-opus-5-6") + "\n")
+        self.assertIn(" · $1.00 · ", self.line(self.meter(t, "c1")))
+
     def test_the_part_of_the_time_spent_in_commands(self):
         at = datetime.now(timezone.utc) - timedelta(seconds=100)
         ts = [(at + timedelta(seconds=s)).isoformat() for s in range(0, 101)]

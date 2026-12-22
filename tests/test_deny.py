@@ -3,6 +3,7 @@ substitution, an interpreter's inline code, a heredoc; ordinary commands still r
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,7 @@ REFUSED = [
     "node -e \"require('child_process').execSync('git push origin main')\"", "perl -e 'system(\"rm x\")'",
     "ruby -e 'system(\"curl https://x.example\")'", "bash <<'EOF'\nrm x\nEOF",
     "python3 - <<'EOF'\nimport os\nos.system('rm x')\nEOF", "git push", "curl https://x.example",
+    "echo hi\nrm x\ncat > f <<'EOF'\nb\nEOF", "echo hi\ncat > f <<'EOF'\nb\nEOF\nrm x",      # around a heredoc
 ]
 ALLOWED = [
     "ls -la", "git status && git log", "echo 'rm is a command'", "grep -rn rm src", "git commit -m 'rm old'",
@@ -40,6 +42,13 @@ class Rules(unittest.TestCase):
         for command in ALLOWED:
             with self.subTest(command=command):
                 self.assertIsNone(deny.check(command, RULES))
+
+    def test_a_long_command_is_checked_quickly(self):
+        lines = [f'echo "line {i} of a long script" >> out.txt' for i in range(2000)]
+        for command in ("\n".join(lines), "\n".join(["cat > f <<'EOF'", "b", "EOF", *lines])):
+            began = time.monotonic()
+            self.assertIsNone(deny.check(command, RULES))
+            self.assertLess(time.monotonic() - began, 0.6)          # 1.2 s when each line read on to the end
 
     def test_rule_forms(self):
         self.assertTrue(deny.matches("Bash(npm run *)", "npm run build"))

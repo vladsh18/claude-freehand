@@ -89,11 +89,13 @@ def heredocs(text: str) -> list:
     """(the line that starts it, its body) for each heredoc in a command."""
     out = []
     for m in re.finditer(HEREDOC, text, re.S | re.M):
-        out.append((m.group(1).splitlines()[-1] if m.group(1) else "", m.group(4)))
+        out.append((m.group(1), m.group(4)))
     return out
 
 
-HEREDOC = r"^(.*?)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\2[^\n]*\n(.*?)^\s*\3\s*$"
+# its first group stays on one line: read on, it took the lines before a heredoc for part of it (a denied command there
+# went unseen) and, from each line of a long command, searched the rest
+HEREDOC = r"^([^\n]*?)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\2[^\n]*\n(.*?)^\s*\3\s*$"
 
 
 def simple_commands(text: str) -> list:

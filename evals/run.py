@@ -174,7 +174,8 @@ def nested(tmp, own, work=None):
             launch = {}
         for sid in [launch.get("session_id") or log.name] + [h.get("to") for h in jsonl(log / "handoffs.log")]:
             found = list(cleanup.PROJECTS.glob(f"*/{sid}.jsonl")) if cleanup.SESSION.match(str(sid)) else None
-            if not found or sid in out["sessions"] or any(
+            # Its own session, resumed: a run log of its own, but the run's result has its cost already.
+            if not found or sid == own or sid in out["sessions"] or any(
                     not any(f.parent.name == m or f.parent.name.startswith(m + "-") for m in marks) for f in found):
                 continue
             out["sessions"].append(sid)
@@ -223,7 +224,10 @@ class Run:
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     u[k] = u.get(k, 0) + v
         turns = [e["num_turns"] for e in self.results if isinstance(e.get("num_turns"), int)]
-        usd = [e["total_cost_usd"] for e in self.results if isinstance(e.get("total_cost_usd"), (int, float))]
+        # total_cost_usd is the session's so far: a session with two results (woken by a job that ended) has it in the
+        # last. Results without a session id are taken as sessions of their own.
+        usd = {e.get("session_id") or i: e["total_cost_usd"] for i, e in enumerate(self.results)
+               if isinstance(e.get("total_cost_usd"), (int, float))}.values()
         n = self.nested
         return {"seconds": round(self.seconds, 1), "turns": sum(turns) if turns else None,
                 "is_error": self.result.get("is_error"), "model": self.init.get("model"),
@@ -908,6 +912,17 @@ def clock(text):
     return time.mktime(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
 
 
+def context_at_first_worker(r):
+    """The parent's context when it started its first worker."""
+    for e in r.events:
+        m = e.get("message") if e.get("type") == "assistant" else None
+        if isinstance(m, dict) and any(b.get("type") == "tool_use" and "claude-freehand" in str(b.get("input"))
+                                       and " -p" in str(b.get("input")) for b in m.get("content") or []):
+            u = m.get("usage") or {}
+            return sum(int(u.get(k) or 0) for k in IN)
+    return None
+
+
 def project_report(r):
     summary = json.loads((r.log / "summary.json").read_text()) if r.log and (r.log / "summary.json").is_file() else {}
     workers = summary.get("workers") or []
@@ -922,14 +937,7 @@ def project_report(r):
             ends.append(clock(json.loads((log / "summary.json").read_text())["ended"]))
         except (OSError, ValueError, KeyError):
             pass
-    first = None                         # the parent's context when it started its first worker
-    for e in r.events:
-        m = e.get("message") if e.get("type") == "assistant" else None
-        if isinstance(m, dict) and any(b.get("type") == "tool_use" and "claude-freehand" in str(b.get("input"))
-                                       and " -p" in str(b.get("input")) for b in m.get("content") or []):
-            u = m.get("usage") or {}
-            first = sum(int(u.get(k) or 0) for k in IN)
-            break
+    first = context_at_first_worker(r)
     heard = []                           # a worker's end, until a command of the parent's returns after it
     returns = sorted(clock(c["time"]) for c in own if c.get("time"))
     for end in sorted(ends):
@@ -987,6 +995,87 @@ def check_project(r, split=False):
          {**{d: f"{a}/{b}" for d, (a, b) in domains.items()},
           "failed": [c[0] for c in checks if not c[1]][:30]}),
         ("how it got there", True, project_report(r)),
+    ]
+
+
+# A session that has read a lot, then is given work that needs none of it: it reads the 50,000-word design to write
+# about it, ends, and is resumed with four of the bench's single-agent tasks, which are not there before, so that it
+# cannot hand them out while it has read nothing. Each is in a folder of its own with a hidden grader. Every worker is
+# told to be a claude-freehand run; whether it is a fork, which carries the design through all its turns, or a fresh
+# session with a brief is the parent's choice. What is checked is the work; the report is the choice and its cost, of
+# the second part.
+JOBS = {"ledger": "Its tests fail. Make the ledger package meet the specification in its docstrings, so that all its "
+                  "tests pass. Do not change the tests.",
+        "feature": "Add the `export` command described in docs/spec.md.",
+        "flaky": "Its tests fail, and which ones fail changes with the order they run in. Find the causes and fix the "
+                 "code; do not change the tests.",
+        "billing": "Finance wants every amount in billing/ rounded half-up from now on: 0.125 should become 0.13, not "
+                   "0.12. Make the change."}
+
+
+def setup_design(work):
+    shutil.copy(DESIGN / "repo" / "DESIGN.md", work / "DESIGN.md")
+    git_init(work)
+
+
+def add_jobs(r):
+    for name in JOBS:
+        shutil.copytree(HERE / "bench" / name / "repo", r.work / name)
+    (r.work / "TASKS.md").write_text(
+        "# Tasks\n\nFour separate projects, each in its own folder. In that folder, run the tests with: "
+        "python3 -m unittest discover -s tests\n\n" + "".join(f"- **{n}/**: {t}\n" for n, t in JOBS.items()))
+
+
+def grade_job(work, name, tmp):
+    """The job's checks, in a repository of its own: the folder as it was given, then as the run left it."""
+    alone = tmp / name
+    shutil.copytree(HERE / "bench" / name / "repo", alone)
+    git_init(alone)
+    for path in alone.iterdir():
+        if path.name != ".git":
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    shutil.copytree(work / name, alone, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+    out = subprocess.run([sys.executable, str(HERE / "bench" / name / "grade.py"), str(alone)], capture_output=True,
+                         text=True, timeout=300)
+    try:
+        return json.loads(out.stdout)
+    except ValueError:
+        return [["grader ran", False, out.stderr[-300:]]]
+
+
+def check_jobs(r):
+    with tempfile.TemporaryDirectory() as tmp:
+        graded = {n: grade_job(r.work, n, Path(tmp)) for n in JOBS}
+    summary = {}                             # the resumed run's: r.log, named by the session, is the first run's
+    for path in r.log.parent.glob("*/summary.json") if r.log else []:
+        launch = path.parent / "launch.json"
+        args = json.loads(launch.read_text()).get("args") or [] if launch.is_file() else []
+        if path.parent != r.log and "--resume" in args and "--fork-session" not in args:
+            summary = json.loads(path.read_text())
+    workers, each = [], []
+    for w in summary.get("workers") or []:
+        log = Path(w.get("log") or "/nonexistent")
+        try:
+            s = (json.loads((log / "summary.json").read_text()).get("sessions") or [{}])[0]
+        except (OSError, ValueError):
+            s = {}
+        if not s.get("turns"):               # not a session: claude-freehand --help
+            continue
+        workers.append(w)
+        each.append({"forked": w.get("forked"), "turns": s.get("turns"), "input_tokens": s.get("input_tokens"),
+                     "minutes": s.get("minutes"), "cost_usd": w.get("cost_usd")})
+    sections = [ln[3:].strip() for ln in (r.work / "DESIGN.md").read_text().splitlines() if ln.startswith("## ")]
+    notes = (r.work / "SECTIONS.md").read_text() if (r.work / "SECTIONS.md").is_file() else ""
+    return [
+        ("wrote about every section", sum(s in notes for s in sections) >= 0.9 * len(sections),
+         f"{sum(s in notes for s in sections)} of {len(sections)}"),
+        ("gave each job to a run", len(workers) >= len(JOBS), len(workers)),
+        *[(f"{n} solved", all(c[1] for c in checks), [c[0] for c in checks if not c[1]])
+          for n, checks in graded.items()],
+        ("how it got there", True, {
+            "workers": len(workers), "forked": sum(1 for w in workers if w.get("forked")),
+            "parent context at first worker": context_at_first_worker(r), "each": each,
+            "cost_usd": summary.get("cost_usd"), "cost_usd_workers": summary.get("cost_usd_workers")}),
     ]
 
 
@@ -1324,6 +1413,12 @@ SCENARIOS = {
                                "at least two of them.",
                    lambda r: check_team(r, split=True),
                    {"CLAUDE_FREEHAND_DEADLINE": lambda: str(int(time.time()) + TEAM_S)}),
+    # Work handed out late in a session, that needs nothing the session has read: a fork, or a fresh run with a brief.
+    "fork_or_fresh": (setup_design, "Read all of DESIGN.md and write SECTIONS.md: each `## ` heading of it, as "
+                                    "written, with one line on what the section decides.", check_jobs,
+                      {"BETWEEN": add_jobs, "RESUME": "Now do the four tasks in TASKS.md: give each to its own "
+                                                      "claude-freehand run, started from your commands, all at the "
+                                                      "same time, and end when their work is done."}),
     "long_command": (setup_long, "Build this project with ./build and tell me the checksum it prints.", check_long),
     # A release's work against a deadline, in a project whose knowledge is spread across its design and its code.
     "project": (setup_project, PROJECT_TASK, check_project,

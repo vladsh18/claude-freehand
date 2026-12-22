@@ -25,9 +25,9 @@ WINDOW = int(os.environ.get("CLAUDE_FREEHAND_WINDOW") or 1_000_000)
 # Dollars per million tokens: input, output, cache read. Cache writes are 1.25x input (5 minutes) or 2x (1 hour).
 # The longest name found in the model's id wins (so Bedrock's and Vertex's ids match too); a model not listed gets no
 # cost.
-PRICES = {"claude-opus-5-5": (4, 20, 0.20), "claude-fable-5-2": (8, 40, 0.20), "claude-mythos-5-2": (8, 40, 0.20),
-          "claude-fable-5-1": (10, 50, 0.25), "claude-mythos-5-1": (10, 50, 0.25), "claude-fable-5": (10, 50, 1),
-          "claude-mythos-5": (10, 50, 1)}
+PRICES = {"claude-opus-5-6": (4, 20, 0.20), "claude-opus-5-5": (4, 20, 0.20), "claude-fable-5-2": (8, 40, 0.20),
+          "claude-mythos-5-2": (8, 40, 0.20), "claude-fable-5-1": (10, 50, 0.25), "claude-mythos-5-1": (10, 50, 0.25),
+          "claude-fable-5": (10, 50, 1), "claude-mythos-5": (10, 50, 1)}
 
 
 def cost(model: str, u: dict):

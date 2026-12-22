@@ -401,6 +401,7 @@ GENERIC = {"index", "main", "init", "__init__", "utils", "util", "types", "test"
 WORD = re.compile(r"[\w-]+")
 EVERY_S = 20                               # how often the other runs and the commits are looked at
 RUNS = 3                                   # other runs named in one line; the rest counted
+AT_ONCE = 8                                # git commands run at the same time: a line waits for all of them
 
 
 def git(cwd: str, *args) -> str:
@@ -411,13 +412,25 @@ def git(cwd: str, *args) -> str:
     return out.stdout if out.returncode == 0 else ""
 
 
-def repository(cwd: str) -> str | None:
-    """The repository cwd is in, the same for each of its worktrees: its common git folder."""
+def each(do, items) -> dict:
+    """item -> do(item) for the distinct items, at the same time."""
+    items = list(dict.fromkeys(items))
+    if len(items) < 2:
+        return {x: do(x) for x in items}
+    from concurrent.futures import ThreadPoolExecutor           # here: most meter lines do without it
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        return dict(zip(items, pool.map(do, items)))
+
+
+def place(cwd: str) -> tuple:
+    """Where cwd is: its repository (the common git folder, the same for each of its worktrees), the top of its
+    working tree and its HEAD; None and "" for what is not there."""
     if not cwd or not os.path.isdir(cwd):
-        return None
-    out = git(cwd, "rev-parse", "--git-common-dir").strip()
-    out = os.path.join(cwd, out) if out else ""                       # relative to cwd, on any git
-    return os.path.realpath(out) if out else None
+        return None, "", ""
+    # --revs-only: a HEAD without a commit yet is left out, not an error
+    out = git(cwd, "rev-parse", "--revs-only", "--git-common-dir", "--show-toplevel", "HEAD").splitlines()
+    common, top, head_ = (out + ["", "", ""])[:3]
+    return os.path.realpath(os.path.join(cwd, common)) if common else None, top, head_     # relative to cwd
 
 
 def runs_dir() -> Path:
@@ -443,13 +456,15 @@ def task_of(launch: dict) -> str:
     return f"“{head(task)}”" if task else "an interactive session"
 
 
-def changed(cwd: str, base: str) -> set:
-    """The files changed in cwd's checkout since base, committed or not, and new files, as paths in the repository."""
-    if not base:
-        return set()
-    files = set(git(cwd, "diff", "--name-only", "-z", base, "--").split("\0"))
-    files |= set(git(cwd, "ls-files", "-z", "--others", "--exclude-standard").split("\0"))
-    return {f for f in files if f}
+def changed(asked: list) -> dict:
+    """(checkout, base) -> the files changed in the checkout since base, committed or not, and new files, as paths in
+    the repository; none without a base."""
+    asked = [(cwd, base) for cwd, base in asked if base]
+    found = each(lambda args: {f for f in git(*args).split("\0") if f},
+                 [(cwd, "diff", "--name-only", "-z", base, "--") for cwd, base in asked]
+                 + [(cwd, "ls-files", "-z", "--others", "--exclude-standard") for cwd, _ in asked])
+    return {(cwd, base): found[cwd, "diff", "--name-only", "-z", base, "--"]
+            | found[cwd, "ls-files", "-z", "--others", "--exclude-standard"] for cwd, base in asked}
 
 
 def stem(path: str) -> str:
@@ -487,11 +502,11 @@ def said(pairs: list) -> str:
     return "; ".join(words) + (f"; {len(pairs) - 3} more" if len(pairs) > 3 else "")
 
 
-def others(run_dir: str, cwd: str) -> list:
-    """The other runs working now in cwd's repository: (key, launch), its own workers and its parent left out."""
-    repo = repository(cwd)
+def others(run_dir: str, repo: str) -> list:
+    """The other runs working now in the repository: (key, launch, the top of its working tree, its HEAD), its own
+    workers and its parent left out."""
     folder = runs_dir()
-    if not repo or not folder.is_dir():
+    if not folder.is_dir():
         return []
     mine = {run_dir, os.environ.get("CLAUDE_FREEHAND_PARENT_RUN_DIR") or ""}
     mine |= {str(w.get("run_dir")) for w in jsonl(Path(run_dir) / "children.jsonl")}
@@ -506,15 +521,17 @@ def others(run_dir: str, cwd: str) -> list:
         rd = str(launch.get("run_dir") or "")
         if not rd or rd in mine or (Path(rd) / "ended").exists():
             continue
-        if not alive((launch.get("env") or {}).get("CLAUDE_FREEHAND_LAUNCHER_PID")):
-            continue
-        if repository(str(launch.get("cwd") or "")) == repo:
+        if alive((launch.get("env") or {}).get("CLAUDE_FREEHAND_LAUNCHER_PID")):
             found.append((log.name, launch))
-    return found
+    places = each(place, [str(launch.get("cwd") or "") for _, launch in found])
+    return [(key, launch, *places[str(launch.get("cwd") or "")][1:]) for key, launch in found
+            if places[str(launch.get("cwd") or "")][0] == repo]
 
 
 def shared(run_dir: str, cwd: str, now: float | None = None) -> list:
-    """The meter's words for what others change that meets this run's changes, each once; at most every EVERY_S."""
+    """The meter's words for what others change that meets this run's changes, each once; at most every EVERY_S.
+    The model waits for this, and a large repository can have dozens of runs: git is asked nothing twice, and nothing
+    of the others that this run's changes cannot meet."""
     now = time.time() if now is None else now
     state = Path(run_dir)
     try:
@@ -523,38 +540,43 @@ def shared(run_dir: str, cwd: str, now: float | None = None) -> list:
     except (OSError, ValueError):
         pass
     (state / ".shared-at").write_text(str(now), encoding="utf-8")
-    top = git(cwd, "rev-parse", "--show-toplevel").strip()
-    if not top:
+    repo, top, head_here = place(cwd)
+    if not repo or not top:
         return []
     seen = told(run_dir, "shared")
     new, parts, runs, texts = set(), [], [], {}
     here = os.path.realpath(top)
-    head_here = git(top, "rev-parse", "HEAD").strip()
-    for key, launch in others(run_dir, cwd):
+    apart = []                                            # the runs in other working trees
+    for key, launch, top_there, head_there in others(run_dir, repo):
         there = str(launch.get("cwd") or "")
-        top_there = git(there, "rev-parse", "--show-toplevel").strip()
-        if os.path.realpath(top_there or there) == here:
-            if f"{key}:folder" not in seen:
-                new.add(f"{key}:folder")
-                parts.append(f"another run works in this folder: {task_of(launch)}")
-            continue
-        base = git(top, "merge-base", head_here, git(there, "rev-parse", "HEAD").strip()).strip()
-        pairs = [x for x in meets(changed(top, base), changed(there, base), top, texts) if f"{key}:{x}" not in seen]
-        if pairs:
-            new |= {f"{key}:{x}" for x in pairs}
-            runs.append(f"another run ({task_of(launch)}, in {near(there, here)}) changes {said(pairs)}")
-    parts += runs[:RUNS] + ([f"{len(runs) - RUNS} more runs change them too"] if len(runs) > RUNS else [])
+        if os.path.realpath(top_there or there) != here:
+            apart.append((key, launch, there, head_there))
+        elif f"{key}:folder" not in seen:
+            new.add(f"{key}:folder")
+            parts.append(f"another run works in this folder: {task_of(launch)}")
+    # where each branch left this one; runs often start from the same commit
+    meet = each(lambda h: h if h == head_here else git(top, "merge-base", head_here, h).strip() if h else "",
+                [h for *_, h in apart])
     since, base = started(run_dir), ""
     try:
         base = (state / "start-head").read_text(encoding="utf-8").strip()
     except OSError:
         pass
-    mine = changed(top, base)
-    if since is not None and mine:
+    mine = changed([(top, b) for b in [base, *meet.values()]])
+    theirs = changed([(there, meet[h]) for _, _, there, h in apart if mine.get((top, meet[h]))])
+    for key, launch, there, h in apart:
+        pairs = [x for x in meets(mine.get((top, meet[h]), set()), theirs.get((there, meet[h]), set()), top, texts)
+                 if f"{key}:{x}" not in seen]
+        if pairs:
+            new |= {f"{key}:{x}" for x in pairs}
+            runs.append(f"another run ({task_of(launch)}, in {near(there, here)}) changes {said(pairs)}")
+    parts += runs[:RUNS] + ([f"{len(runs) - RUNS} more runs change them too"] if len(runs) > RUNS else [])
+    ours = mine.get((top, base))
+    if since is not None and ours:
         for h, branch, subject, files in commits(top, since):
             if h in seen:                                  # said once; a run's own told commits are not looked at again
                 continue
-            pairs = meets(mine, set(files), top, texts)
+            pairs = meets(ours, set(files), top, texts)
             if pairs:
                 new.add(h)
                 parts.append(f"commit {h} in {branch} (“{head(subject)}”) changes {said(pairs)}")

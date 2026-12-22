@@ -132,6 +132,28 @@ class Caps(unittest.TestCase):
         self.assertEqual((s["nested_sessions"], s["input_tokens"], s["output_tokens"]), (1, 1_001_000, 1000))
         self.assertAlmostEqual(s["api_usd"], run.price()("claude-opus-5-5", u), places=4)
 
+    def test_a_session_with_two_results_costs_its_last_total(self):
+        def result(sid, usd):
+            return {"type": "result", "session_id": sid, "num_turns": 1, "usage": {}, "total_cost_usd": usd}
+        r = run.Run(self.tmp, self.tmp, [result("a", 1.0), result("a", 1.5), result("b", 0.25)], 1, "")
+        self.assertEqual(r.summary()["api_usd"], 1.75)
+
+    def test_its_own_session_resumed_is_not_counted_again(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        log = self.tmp / "state" / "claude-freehand" / "runs" / f"{sid}-resumed"     # the resumed run's own folder
+        log.mkdir(parents=True)
+        (log / "launch.json").write_text(json.dumps({"session_id": sid}))
+        ours = self.tmp / "projects" / run.cleanup.encoded(self.tmp)
+        ours.mkdir(parents=True)
+        msg = {"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 5000}}}
+        (ours / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n")
+        saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, self.tmp / "projects"
+        try:
+            self.assertEqual(run.nested(self.tmp, sid, self.tmp)["input_tokens"], 0)
+            self.assertEqual(run.nested(self.tmp, "another", self.tmp)["input_tokens"], 5000)
+        finally:
+            run.cleanup.PROJECTS = saved
+
     def test_a_session_of_yours_named_in_a_nested_log_is_left_alone(self):
         yours, made_up, untold = "99999999-2222-3333-4444-555555555555", "../../x", "88888888-2222-3333-4444-555555555555"
         log = self.tmp / "state" / "claude-freehand" / "runs" / "r"

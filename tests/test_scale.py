@@ -66,14 +66,26 @@ class Scale(unittest.TestCase):
     def test_a_turn_costs_little_time_and_few_words(self):
         (self.repo / "src" / "ledger.py").write_text("def post(refund, ledger, currency):\n    return refund\n")
         began = time.monotonic()
-        parts = family.shared(str(self.me), str(self.repo), now=time.time())
+        with unittest.mock.patch.object(family, "git", side_effect=family.git) as git:
+            parts = family.shared(str(self.me), str(self.repo), now=time.time())
         shared_s = time.monotonic() - began
+        # of each other run: where it is, what it changed (a diff, new files); of this one the same, and the commits
+        self.assertLessEqual(git.call_count, 3 * LIVE + 6)
         chars = sum(len(p) for p in parts)
         print(f"\n{WORKTREES} worktrees, {ENDED + LIVE} runs ({LIVE} live): shared "
               f"{shared_s:.2f}s; {chars} characters")
         self.assertTrue(any("another run" in p and "ledger.py, changed here too" in p for p in parts), parts)
         self.assertLess(shared_s, 1.5)
         self.assertLess(chars, 600)
+
+    def test_before_this_run_changes_a_file_the_others_are_not_looked_into(self):
+        me = self.tmp / "me-unchanged"
+        me.mkdir()
+        (me / "started").write_text(str(time.time() - 60))
+        (me / "start-head").write_text((self.me / "start-head").read_text())
+        with unittest.mock.patch.object(family, "git", side_effect=family.git) as git:
+            self.assertEqual(family.shared(str(me), str(self.tmp / "wt100"), now=time.time()), [])
+        self.assertLessEqual(git.call_count, LIVE + 4)
 
     def test_a_wide_change_against_many_commits_is_matched_quickly(self):
         # one run's 150 changed files against six commits of 120 files each: a matcher that reads each file once

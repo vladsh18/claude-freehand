@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The meter's look at other runs and branches asks git nothing twice, nothing about the others that this run's changes
+  cannot meet, and the rest at once. On a repository of 2,900 files with 15 runs going, a line that took 3.3 s takes
+  0.9 s (median of five cases), 0.2 s before the run has changed a file; it says the same.
+- Deny rules now see the lines before a heredoc: in a command of several lines, all but the first were left out of the
+  check. Checking a long command no longer takes time that grows with its square (89 KB: 1.2 s, now 0.04 s).
+- The prices of Opus 5.6 are known: its runs showed no cost, and a budget had nothing to count.
+- `evals/run.py`: a session with two results, or resumed, is no longer counted twice in `api_usd`. No bench run had
+  either. New scenario `fork_or_fresh`: work handed out late in a session, that needs nothing the session has read.
+
 ## v0.2.0 (2026-12-16)
 
 ### Added
