@@ -86,8 +86,8 @@ def literals(code: str) -> list:
     return [s for s in out if s.strip()]
 
 
-PLAIN = re.compile(r"[^\\'\"#$()<;&|\n}\]]+")               # nothing in it matters to scan()
-DELIMITER = re.compile(r"(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s'\"\\;&|()<>])+)")
+PLAIN = re.compile(r"[^\\'\"#$()<;&|\n}\]`]+")              # nothing in it matters to scan()
+DELIMITER = re.compile(r"(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\\n|\\.|[^\s'\"\\;&|()<>])+)")
 ANSI = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)            # $'...', where \' does not end it
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
 LINE = re.compile(r"((?:[^\\\n]|\\.)*)(?:\n|\Z)", re.S)       # a line with those it goes on to
@@ -98,10 +98,20 @@ def unescape(text: str) -> str:
     """What is in $'...', as the shell reads it."""
     def one(m):
         s = m[1]
+        if s[:2] == "x{":
+            return chr(int(s[2:-1], 16) & 255)
         if s[0] in "xuU" and len(s) > 1:
             return chr(min(int(s[1:], 16), 0x10FFFF))
         return chr(int(s, 8) & 255) if s[0] in "01234567" else ESCAPES.get(s, s if s in "\\'\"?" else m[0])
-    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", one, text, flags=re.S)
+    codes = r"\\(x\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)"
+    text = re.sub(codes, one, text, flags=re.S)
+    return text.split("\0")[0]                             # the shell's words end at a zero byte
+
+
+def delimiter(word: str) -> str:
+    """What ends a heredoc begun with <<word."""
+    word = ANSI.sub(lambda m: shlex.quote(unescape(m[1])), word).replace('$"', '"')
+    return re.sub(r"\\(.)|['\"]", r"\1", word)
 
 
 def body_end(text: str, i: int, end: str, tabs: bool, literal: bool) -> tuple | None:
@@ -125,7 +135,7 @@ def scan(text: str, body: bool = False) -> tuple:
     commands. With body, text is a heredoc's, where only $, ` and \\ mean something."""
     out, size, i, last = [], 0, 0, ""                      # last: the last character put that is not a space
     frames = ["<<" if body else "top"]                     # what is open: ( or $( , (( , " , ${ , "${ , $[
-    ticks = 0                                              # backticks so far: an odd number, and one is open
+    tick = None                                            # where the open backtick is, if one is
     opened, inside = [], []                                # where each open $( began (else None), and what they held
     breaks, waiting, found = [0], [], []                   # where commands end; heredocs to be read, and read
 
@@ -134,6 +144,13 @@ def scan(text: str, body: bool = False) -> tuple:
         out.append(piece)
         size += len(piece)
         last = piece.rstrip()[-1:] or last
+
+    def backtick():
+        nonlocal tick
+        if tick is not None:                               # in them \\` opens and closes the next ones
+            inside.append(re.sub(r"\\([`\\$])", r"\1", "".join(out)[tick:]))
+        put("`")
+        tick = size if tick is None else None
 
     def close():
         began = opened.pop()
@@ -146,6 +163,12 @@ def scan(text: str, body: bool = False) -> tuple:
         if c == "\\":
             if text[i + 1:i + 2] != "\n":
                 put(text[i:i + 2])
+            i += 2
+        elif c == "`":
+            backtick()
+            i += 1
+        elif text.startswith("$$", i):                     # the shell's number: the second $ begins nothing
+            put("$$")
             i += 2
         elif c == '"' and frames[-1] != "<<":
             if quoted:
@@ -169,10 +192,9 @@ def scan(text: str, body: bool = False) -> tuple:
             i += 2 if c == "$" else 1
             arithmetic = text.startswith("(", i) or (c == "(" and frames[-1] == "((")
             frames.append("((" if arithmetic else "(")
-            opened.append(size if c == "$" and not arithmetic else None)
+            opened.append(size if c == "$" else None)      # $(( too: `$((a) )` is a substitution
         elif quoted:
             put(c)
-            ticks += c == "`"
             i += 1
         elif c == "$" and frames[-1] != '"${' and (m := ANSI.match(text, i)):
             put(shlex.quote(unescape(m[1])))
@@ -187,7 +209,7 @@ def scan(text: str, body: bool = False) -> tuple:
             put(text[i:end])
             i = end
         elif c == "#" and frames[-1] in ("top", "(") and (not out or out[-1][-1] in " \t\n;&|("):
-            m = re.compile("[\n`]" if ticks % 2 else "\n").search(text, i)       # in backticks it ends with them
+            m = re.compile("[\n`]" if tick is not None else "\n").search(text, i)       # in backticks it ends with them
             i = m.start() if m else len(text)
         elif c == ")":
             if len(frames) > 1:
@@ -201,7 +223,8 @@ def scan(text: str, body: bool = False) -> tuple:
             i += 3
         elif (text.startswith("<<", i) and frames[-1] in ("top", "(") and (m := DELIMITER.match(text, i + 2))
               and not re.search(r"[]}]", m[2])):               # a[1<<3]=1
-            waiting.append((size, bool(m[1]), re.sub(r"\\(.)|['\"]", r"\1", m[2]), bool(re.search(r"[\\'\"]", m[2]))))
+            word = m[2].replace("\\\n", "")
+            waiting.append((size, bool(m[1]), delimiter(word), bool(re.search(r"[\\'\"]", word))))
             put(text[i:m.end()])
             i = m.end()
         elif c == "\n" and waiting:
@@ -221,7 +244,6 @@ def scan(text: str, body: bool = False) -> tuple:
             m = PLAIN.match(text, i)
             piece = m[0] if m else c
             put(piece)
-            ticks += piece.count("`")
             i += len(piece)
             redirected = c == "&" and (text[i - 2:i - 1] in ("<", ">", "|") or text[i:i + 1] == ">")   # 2>&1, &>, |&
             piped = c == "|" and text[i:i + 1] != "|" and text[i - 2:i - 1] != "|"
@@ -285,45 +307,50 @@ def simple_commands(text: str) -> list:
     return [ws for ws in out if ws]
 
 
-def check(text: str, deny: list, depth: int = 0, via: str = "") -> tuple | None:
-    """(rule, the command it matched, how it was run) for the first denied command in text, else None."""
-    if depth > DEPTH or not text.strip():
+def check(text: str, deny: list, depth: int = 0, via: str = "", seen: dict | None = None) -> tuple | None:
+    """(rule, the command it matched, how it was run) for the first denied command in text, else None. seen: the texts
+    checked so far and how deep, each looked at once: a scan names what is in each $(...), those inside it too, so
+    without it n of them in one another would be checked n to the power of DEPTH times."""
+    seen = {} if seen is None else seen
+    if depth > DEPTH or not text.strip() or seen.get(text, DEPTH + 1) <= depth:
         return None
+    seen[text] = depth
     line, heredocs, inside = scan(text)
-    for *_, held, expands in list(heredocs):              # $(...) in a heredoc runs, whatever reads the heredoc
+    for *_, held, expands in heredocs:                     # $(...) in a heredoc runs, whatever reads the heredoc;
+                                                           # one found in it joins the list, and is read in its turn
         if expands:
             _, more, held_inside = scan(held, body=True)
             heredocs += more
             inside += held_inside
     for command, body, _ in heredocs:
         shell, language = readers(command)
-        hit = check(body, deny, depth + 1, f"a heredoc fed to {shell}") if shell else None
+        hit = check(body, deny, depth + 1, f"a heredoc fed to {shell}", seen) if shell else None
         if not hit and language:
-            hit = code(body, deny, depth, f"a heredoc fed to {language}")
+            hit = code(body, deny, depth, f"a heredoc fed to {language}", seen)
         if hit:
             return hit
     for found in [*inside, *(a or b for a, b in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text))]:
-        hit = check(found, deny, depth + 1, "command substitution")
+        hit = check(found, deny, depth + 1, "command substitution", seen)
         if hit:
             return hit
     # read again without what can come right before a command: `true`rm x, ${x#; }rm x, a[1<<3]=1 rm x
     bare = re.sub(r"`[^`]*`|\$\{[^}\n]*\}", "", re.sub(r"\b[A-Za-z_]\w*\[[^]\n]*\]\+?=", "a=", line))
     for words in (ws for each in dict.fromkeys((line, bare)) for ws in simple_commands(each)):
-        hit = words_check(words, deny, depth, via)
+        hit = words_check(words, deny, depth, via, seen)
         if hit:
             return hit
     return None
 
 
-def code(text: str, deny: list, depth: int, via: str) -> tuple | None:
+def code(text: str, deny: list, depth: int, via: str, seen: dict) -> tuple | None:
     for lit in literals(text):
-        hit = check(lit, deny, depth + 1, via)
+        hit = check(lit, deny, depth + 1, via, seen)
         if hit:
             return hit
     return None
 
 
-def words_check(words: list, deny: list, depth: int, via: str) -> tuple | None:
+def words_check(words: list, deny: list, depth: int, via: str, seen: dict) -> tuple | None:
     while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S)):      # FOO=1 cmd
         words = words[1:]
     if not words:
@@ -337,19 +364,19 @@ def words_check(words: list, deny: list, depth: int, via: str) -> tuple | None:
     if first in WRAPPERS:
         while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0], re.S)):
             rest = rest[1:]
-        return words_check(rest[WRAPPERS[first]:], deny, depth + 1, via or f"run through {first}")
+        return words_check(rest[WRAPPERS[first]:], deny, depth + 1, via or f"run through {first}", seen)
     if first == "eval":
-        return check(" ".join(rest), deny, depth + 1, "eval")
+        return check(" ".join(rest), deny, depth + 1, "eval", seen)
     if first in SHELLS:
         for i, w in enumerate(rest[:-1]):
             if w.startswith("-") and not w.startswith("--") and "c" in w:
-                return check(rest[i + 1], deny, depth + 1, f"{first} {w}")
+                return check(rest[i + 1], deny, depth + 1, f"{first} {w}", seen)
         return None
     kind = interpreter(first)
     if kind:
         for i, w in enumerate(rest[:-1]):
             if w in INLINE[kind] or (kind == "python" and w.startswith("-") and w.endswith("c") and "-" != w):
-                return code(rest[i + 1], deny, depth, f"{first} {w}")
+                return code(rest[i + 1], deny, depth, f"{first} {w}", seen)
     return None
 
 

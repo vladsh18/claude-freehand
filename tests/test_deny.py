@@ -56,6 +56,16 @@ REFUSED = [
     "cat <<EOF\n$(rm x; (true))\nEOF", "cat <<EOF\n'$(rm x; (true))'\nEOF", "cat <<EOF\nsay \"$(rm x; (true))\nEOF",
     "cat <<EOF\n$(bash <<A\nrm x\nA\n)\nEOF", "cat <<EOF\na\nE\\\nOF\nrm x\nEOF", "cat <<-EOF\na\n\tE\\\nOF\nrm x\nEOF",
     "cat <<EOF\na\\\nEOF\n'\nEOF\nrm x\n'",
+    # $$ is the shell's number, and a ' after it an ordinary one; $(( is a substitution when no )) ends it
+    "echo $$'\\'; rm x #'", "echo \"$((rm x) )\"", "echo \"$((rm x); (true))\"", "cat <<EOF\n$((rm x) )\nEOF",
+    # a heredoc in a substitution in a heredoc
+    "cat <<A\n$(cat <<B\n$(rm x; (true))\nB\n)\nA",
+    "cat <<A\n$(cat <<B\n$(cat <<C\n$(rm x; (true))\nC\n)\nB\n)\nA",
+    # backticks, after one that opens nothing, and in backticks
+    "echo '`' `rm x`", "echo \\` `rm x`", "echo '`' \"`rm x`\"", "echo `echo \\`rm x\\``", "cat <<EOF\n\\` `rm x`\nEOF",
+    # a heredoc's end named in other ways
+    "cat <<$'EOF'\na\nEOF\nrm x\n$EOF", "cat <<$\"EOF\"\na\nEOF\nrm x\n$EOF", "cat <<E\\\nOF\na\nEOF\nrm x\nE",
+    "$'rm\\0a' x", "$'rm\\x00a' x", "$'\\x{72}m' x",
 ]
 ALLOWED = [
     "ls -la", "git status && git log", "echo 'rm is a command'", "grep -rn rm src", "git commit -m 'rm old'",
@@ -70,7 +80,8 @@ ALLOWED = [
     "echo $'a\\'b; rm x'", "echo $'a\\nrm x'", "cat > f <<'EOF'\n$(rm x; (true))\nEOF",
     "cat > f <<EOF\n\\$(rm x; (a))\nEOF",
     "cat > f <<EOF\nit's (one) # `date`\nrm x\nEOF\nls", "cat > f <<'EOF'\na\\\nEOF\nls", "cat <<EOF>f.sh\nrm x\nEOF",
-    "make 2>&1|tail -5",
+    "make 2>&1|tail -5", "echo $$ 'rm x'", "echo \"$$(\"; ls", "echo $((1 + (2)))", "echo '`rm x'",
+    "cat > f <<EOF\nit's $((1+2)) `date`\nrm x\nEOF",
 ]
 
 
@@ -91,6 +102,13 @@ class Rules(unittest.TestCase):
             began = time.monotonic()
             self.assertIsNone(deny.check(command, RULES))
             self.assertLess(time.monotonic() - began, 0.6)          # 1.2 s when each line read on to the end
+
+    def test_substitutions_deep_in_one_another_are_each_checked_once(self):
+        began = time.monotonic()
+        for inner, refused in (("a", False), ("$(rm x)", True)):
+            hit = deny.check("echo " + "$(echo " * 16 + inner + ")" * 16, RULES)
+            self.assertEqual(hit is not None, refused)
+        self.assertLess(time.monotonic() - began, 0.3)                  # 0.8 s when each was checked in each around it
 
     def test_rule_forms(self):
         self.assertTrue(deny.matches("Bash(npm run *)", "npm run build"))
