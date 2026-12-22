@@ -484,7 +484,9 @@ def main():
 
         if not args.plan_only:
             head = git(project, "rev-parse", "HEAD")
-            jobs = [(i, p, arm) for i, p in enumerate(probes) if not p["void"] for arm in arms]
+            report["versions"] = {a: ev.arm_version(a) for a in arms}
+            jobs = [(i, probes[i], arm) for i, arm, _ in
+                    ev.queue([i for i, p in enumerate(probes) if not p["void"]], arms, 1, None)]
 
             def one(job):
                 i, p, arm = job

@@ -44,9 +44,10 @@ commands, a hook adds one line. In an interactive session it also says when you 
 
 ## Going on in a fresh context
 
-When the context grows, the model writes the message it wants to continue from and ends its turn. The launcher starts
-a new session with the same prompt, so it begins from the cache, holding only that message. It keeps `-p`, the model,
-effort and permission flags, `--settings`, `--add-dir` and tool rules; other flags stay with the first session.
+Each turn reads the whole context again, and that is paid for; the prompt says so, and how to go on without it. The
+model writes the message it wants to continue from and ends its turn. The launcher starts a new session with the same
+prompt, so it begins from the cache, holding only that message. It keeps `-p`, the model, effort and permission flags,
+`--settings`, `--add-dir` and tool rules; other flags stay with the first session.
 `--max-budget-usd` is the run family's, the run's and its workers' (below) together: each new session gets what the
 family has left, and none starts once it is spent.
 
@@ -68,7 +69,7 @@ resumed session's earlier runs, and a fork's copy of the conversation it starts 
 The meter shows the workers, with what they cost:
 
 ```
-[meter] turn 31 · context 88.4K of 1M · $1.62 · 11m 4s · 18m left · workers 3 running, $2.40 · job ended: `bash scripts/test-all.sh > $TMPDIR/all.log`
+[meter] turn 31 · context 88.4K of 1M, $0.018 to read it again each turn · $1.62 · 11m 4s · 18m left · workers 3 running, $2.40 · job ended: `bash scripts/test-all.sh > $TMPDIR/all.log`
 ```
 
 The meter also names each job a command left running (ended with `&`) and each worker once it ends, so the model is
@@ -169,6 +170,11 @@ of them.
 <p align="center"><img src="figures/scale.svg" alt="Larger tasks, claude-freehand against fresh Claude Code, both solved all: seam (57 files): input tokens 60K against 266K, cost $0.24 against $0.38; backlog (46 files, 15 items): 98K against 374K, $0.39 against $0.58; sprawl (a ~530K-token repo, mean of 2 runs): 333K against 934K, $0.60 against $0.89; seam_split (five agents, a ~530K-token repo): 1,624K against 2,685K, $2.22 against $2.36. One or two runs each" width="100%"></p>
 
 One run each, two for `sprawl`: a direction, not a measurement.
+
+A long session, on Claude Opus 5.6 (`python3 evals/run.py queue`): the agent reads a long design, then sorts 60 short
+tickets that do not need it, each shown only once the one before is answered. Told what each turn pays to read the
+conversation again, 11 of 12 runs went on in a fresh session, against 5 of 14 before; the mean run cost $1.76 against
+$2.30, 24% less (95% interval 12–32%). All 26 runs sorted every ticket right.
 
 ## Behaviours
 

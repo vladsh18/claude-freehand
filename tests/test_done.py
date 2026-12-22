@@ -244,14 +244,16 @@ class Drop(Sandbox):
 
     def test_leaves_out_the_parts_named_and_nothing_else(self):
         whole = self.prompt()
-        lean = self.prompt("best-effort,commits,wait,report,handoff")
+        lean = self.prompt("best-effort,commits,wait,report,handoff,recorded")
         self.assertIn("giving it your best effort", whole)
         for gone in ("giving it your best effort", "meter names each change since this run started", "--wait [seconds]",
-                     "--report", "Your conversation is recorded in"):
+                     "--report", "Your conversation is recorded in",
+                     "To go on with a smaller one"):
             self.assertIn(gone, whole)
             self.assertNotIn(gone, lean)
         self.assertIn("as efficiently and accurately as possible.", lean)
         self.assertIn("This run has a deadline:", lean)
+        self.assertIn("which is paid for. An output over", lean)
         self.assertIn("it is stopped when this run is stopped. Given `--resume", lean)
 
     def test_every_part_is_found_in_the_prompt(self):

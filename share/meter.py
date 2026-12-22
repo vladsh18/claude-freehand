@@ -42,6 +42,12 @@ def cost(model: str, u: dict):
             + int(u.get("cache_read_input_tokens") or 0) * read + int(u.get("output_tokens") or 0) * out) / 1e6
 
 
+def again(model: str, context: int) -> str:
+    """What each further turn pays to read the context again; nothing when the model's prices are not known."""
+    usd = cost(model, {"cache_read_input_tokens": context})
+    return f", ${usd:.3f} to read it again each turn" if usd else ""
+
+
 def k(n: int) -> str:
     return f"{n / 1000:.1f}K" if n >= 1000 else str(n)
 
@@ -243,7 +249,8 @@ def main(event: dict) -> None:
     left = family.budget_words()                     # the whole family's, this session's spending just recorded
     if left:
         spent += f" · {left}"
-    line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · {spent}"
+    line = (f"[meter] turn {len(usages)} · context {k(context)} of {window}{again(list(models.values())[-1], context)}"
+            f" · {spent}"
             + (f" · {elapsed(since.total_seconds())}, {elapsed(in_commands(records))} in commands" if since else ""))
     slept = family.asleep()
     if since and slept >= 60:

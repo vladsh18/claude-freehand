@@ -9,7 +9,7 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 300 words that describe the runtime, plus a line per skill (yours by name when the project has its own) and per MCP server |
+| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 380 words that describe the runtime, plus a line per skill (yours by name when the project has its own) and per MCP server |
 | **Tools** | Its own, each with rules in its description | One: `bash(command, timeout_s, view)`, about 150 tokens ([`share/shell.py`](../share/shell.py)) |
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
@@ -28,7 +28,7 @@ neither the folder nor the session's temp folder, so sessions in different workt
 
 | Set | Why |
 |---|---|
-| `--system-prompt` | `share/prompt.md`; the date, platform and cores; the runtime (workers, handoff, run log); then what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers; last, the deadline and the budget if there are |
+| `--system-prompt` | `share/prompt.md`; the date, platform and cores; the runtime (workers, history, run log); then what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers; last, the deadline and the budget if there are |
 | `--tools ""`, `--mcp-config`, `--strict-mcp-config` | No tool but `bash`. A `--tools` you pass is refused |
 | `--setting-sources project,local` | Leaves out your user settings, which carry plugins |
 | `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
@@ -36,6 +36,7 @@ neither the folder nor the session's temp folder, so sessions in different workt
 | `--session-id` | So the prompt can name the session's transcript. A session you resume keeps its id, and the prompt stays the same |
 | `DISABLE_AUTO_COMPACT=1` | The context is the model's to manage |
 | `MCP_TOOL_TIMEOUT` (25 hours) | A command may run as long as the model allows, up to 24 hours |
+| `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` (0: none) | Claude Code would otherwise abandon a command that has run 30 minutes, which says nothing until it ends |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `..._BUNDLED_SKILLS`, `..._NONESSENTIAL_TRAFFIC` | No memory, built-in skills, telemetry or update checks (a faster start) |
 
 The launcher's own flags, not passed to `claude`:
@@ -46,7 +47,7 @@ The launcher's own flags, not passed to `claude`:
 | `--max-minutes N` | The same, N minutes from the start. A headless run that no other run started, ending a session with more than two minutes and a tenth of its time left, is resumed once with the time left; its next reply without a tool call ends the run (`time-left` in `CLAUDE_FREEHAND_DROP` turns it off) |
 | `--max-budget-usd N` | Claude Code's, made the run family's: the run's and the runs' started from its commands, and theirs (`CLAUDE_FREEHAND_BUDGET`, with `CLAUDE_FREEHAND_BUDGET_RUN_DIR` naming the run that set it). Each session (the first, after a handoff, resumed by a check or for the time left) and each worker gets what the family has left when it starts; none starts once it is spent. A resumed session's earlier runs, and a fork's copy of the conversation it starts from, do not count (below). A worker given a smaller one of its own heads a family of its own with it. The prompt says so, and the meter shows what is left |
 | `--done "<command>"` | With `-p`: when the task ends, the command runs in the start folder; if it fails, its exit code and last 60 lines go back to the same session as the next message, at most 3 times (`--done-tries N`). The task, not the system prompt, says so, so a fork's prompt stays the same as its parent's. It also says that the session is paused while the check runs, that its workers and jobs go on, and that the check is a command the session can run itself at any time, for instance in the background while work goes on. A failure says how long the check took, and a failure after another in the same run how many of its lines were also in the previous one's (`4 of these lines were also in the previous failure.`; lines compared with their whitespace stripped, empty ones left out). `summary.json` records each exit and its minutes. When the run is stopped by a signal while the check runs (it finishes first, as before) or before its failure has gone back, `done.jsonl` keeps the result with `delivered: false`; a later `claude-freehand --resume <session> -p "…"` of the session adds to its task a paragraph with the command, its exit code and those lines. So does one after a run whose last failure came after the last try |
-| `--no-estimate` | Leaves out the line said on stderr when a run ends: this run's cost and minutes, and Claude Code's, estimated by multiplying them by the ratios the bench measured between Claude Code (`claude-clean`) and claude-freehand on the same tasks: the median over the tasks and the middle half of them, from [`share/baseline.json`](../share/baseline.json). No model is asked and the model never sees it, so it costs nothing; a worker's run does not say it, since its stderr reaches its parent's context. `summary.json` keeps it as `vs_claude_code` unless `--no-estimate` is given. `python3 evals/baseline.py <bench results>` rebuilds the ratios from your own bench runs |
+| `--no-estimate` | Leaves out the line said on stderr when a run ends: this run's cost and minutes, and Claude Code's, estimated by multiplying them by the ratios the bench measured between Claude Code (`claude-clean`) and claude-freehand on the same tasks: the median over the tasks and the middle half of them, from [`share/baseline.json`](../share/baseline.json). No model is asked and the model never sees it, so it costs nothing; a worker's run does not say it, since its stderr reaches its parent's context. `summary.json` keeps it as `vs_claude_code` unless `--no-estimate` is given. `python3 evals/baseline.py --arm claude-freehand <bench results>` rebuilds the ratios from your own bench runs |
 
 A worker runs its parent's effort, as it runs its parent's model, unless given `--effort`; a run of its own runs
 `high`. From a run's commands, `claude-freehand --report "<text>"` records a problem for the person (a missing file,
@@ -120,13 +121,14 @@ It is a guard against mistakes, not a sandbox.
 Each turn that runs commands, the model gets one line with a result ([`share/meter.py`](../share/meter.py)):
 
 ```
-[meter] turn 7 · context 23.4K of 1M · $0.27 · 1m 52s, 31s in commands
+[meter] turn 7 · context 23.4K of 1M, $0.005 to read it again each turn · $0.27 · 1m 52s, 31s in commands
 ```
 
 | Part | Meaning |
 |---|---|
 | `turn 7` | Model calls so far |
 | `context 23.4K of 1M` | The latest request and the window it fills. Nothing compacts it before it is full |
+| `$0.005 to read it again each turn` | What the next turn pays for the context alone, at the model's cache-read price; left out for a model `meter.py` has no prices for |
 | `$0.27` | What the session's tokens cost at API prices since the run started (a resumed session's or a fork's older turns are another run's), from a table in `meter.py`; for a model it does not list, the tokens instead (`session in 120.1K (83% cached) out 4.2K`). A subscription is not charged per token, but each turn reads the whole context again, so a large context costs on every turn |
 | `$41.20 of $60 left` | With `--max-budget-usd`: what is left of the budget the run shares with its workers and theirs, counting what each session of them has cost so far (an ended worker's from its summary), or `$3.10 over the $60 budget` |
 | `1m 52s, 31s in commands` | Time since the session began, and how much of it at least one command was running; the rest went to the model's turns |

@@ -5,18 +5,19 @@
   python3 evals/bench.py --reps 3 flaky logs  two tasks, three runs per arm
   python3 evals/bench.py --arms claude-freehand,claude-clean
   python3 evals/bench.py --arms claude-freehand,mine=~/copy/bin/claude-freehand,claude-clean   a changed copy too
+  python3 evals/bench.py --arms claude-freehand,mid=claude-freehand@medium,claude-clean        an effort of its own
 
 Arms (evals/run.py ARMS): claude-freehand; claude as you have it configured (plugins, MCP servers, output style);
-claude-clean, Claude Code's own prompt and tools without your profile. The gap from claude to claude-clean is what
-your profile costs; the gap from claude-clean to claude-freehand is what the Freehand way changes. Every arm gets the
-same model, effort high and auto mode, and the same task text; claude-freehand runs without your own settings, CLAUDE.md
-and skills, as claude-clean does. Tokens and dollars count every session of a run: each one after a handoff, and those
-of a claude-freehand -p it starts. Each task's grade.py checks the result with tests and
-facts the agent never sees, and every run is checked for the run-wide behaviours of evals/behaviours.py. A check that
-every arm fails is printed as the task's likely fault. Each arm's cost per solved task (per 1.0 of quality on graded
-ones) counts its failed runs too. A run that stops by itself, without an error and without saying the work is
-unfinished (claimed()), claims to be done; the report counts the claims the grader found false, and for backlog the
-items DONE.txt lists that fail. Results: ~/.local/state/claude-freehand/evals/bench-<time>.json.
+claude-clean, Claude Code's own prompt and tools without your profile. The gap from claude to claude-clean is what your
+profile costs; the gap from claude-clean to claude-freehand is what the Freehand way changes. Every arm gets the same
+model, effort high unless it has its own, and auto mode, and the same task text; claude-freehand runs without your own
+settings, CLAUDE.md and skills, as claude-clean does. Tokens and dollars count every session of a run: each one after a
+handoff, and those of a claude-freehand -p it starts. Each task's grade.py checks the result with tests and facts the
+agent never sees, and every run is checked for the run-wide behaviours of evals/behaviours.py. A check that every arm
+fails is printed as the task's likely fault. Each arm's cost per solved task (per 1.0 of quality on graded ones) counts
+its failed runs too. A run that stops by itself, without an error and without saying the work is unfinished
+(claimed()), claims to be done; the report counts the claims the grader found false, and for backlog the items DONE.txt
+lists that fail. Results: ~/.local/state/claude-freehand/evals/bench-<time>.json.
 
 Each pass/fail task covers one behaviour of evals/behaviours.py (in brackets). The first five measure cost on ordinary
 work:
@@ -43,6 +44,9 @@ Graded tasks have no single right answer: each comes with a tool to check the wo
 to about 1 on data the agent never sees. The folder is copied whenever it changed (at most once a minute) and every
 copy graded after the run, so each run has a curve of quality against time and tokens; how far to go is the agent's
 decision, and the table shows where each arm stopped and what it reached.
+Arms are compared task by task (evals/paired.py) as well as in total. The arms of a task start together, in an order
+drawn anew each time (--seed repeats one), and the results name each arm's commit. A run stopped at its cap is priced
+from its transcripts.
   speedup    make a slow report fast, its output unchanged for any input the original takes
   routing    route support tickets to teams, scored on tickets it never saw
   tour       the shortest round trip through 600 stops
@@ -58,6 +62,7 @@ A task is a folder in evals/bench: repo/ copied in, or make.py writing it, and g
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -69,6 +74,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cleanup
+import paired
 import project
 import run as ev
 
@@ -252,11 +258,13 @@ def split_one(task, arm, rep, model):
         said = all(claimed(r) for r in rs)
         usd = [x["api_usd"] for x in sums if x["api_usd"] is not None]
         return {"task": task, "covers": COVERS[task], "arm": arm, "rep": rep,
+                "capped": next((r.capped for r in rs if r.capped), None),
                 "not_local": [n for r, p, t in zip(rs, places, tmps) for n in project.stayed_local(r, p, t)],
                 "seconds": max(x["seconds"] for x in sums), "turns": sum(x["turns"] or 0 for x in sums),
                 "input_tokens": sum(x["input_tokens"] for x in sums),
                 "output_tokens": sum(x["output_tokens"] for x in sums),
-                "api_usd": round(sum(usd), 4) if usd else None, "sessions": sum(x["sessions"] for x in sums),
+                "api_usd": round(sum(usd), 4) if len(usd) == len(sums) else None,
+                "sessions": sum(x["sessions"] for x in sums),
                 "is_error": any(x["is_error"] for x in sums), "commands": [x["commands"] for x in sums],
                 "final": [x["final"] for x in sums], "stderr": [r.stderr for r in rs if not r.events] or None,
                 "claimed": said, "solved": solved, "overclaimed": said and not solved,
@@ -281,7 +289,7 @@ def one(task, arm, rep, model):
         snaps = Snapshots(work, base / "snapshots") if task in GRADED else None
         r = ev.agent(arm, work, tmp, TASKS[task], model, footprint, CAP_S, None, tick=snaps)
         row = {"task": task, "covers": COVERS[task], "arm": arm, "rep": rep,
-               "not_local": project.stayed_local(r, work, tmp), **r.summary(),
+               "capped": r.capped, "not_local": project.stayed_local(r, work, tmp), **r.summary(),
                "stderr": r.stderr if not r.events else None, "claimed": claimed(r)}
         if not snaps:
             checks = grade(task, work)
@@ -369,11 +377,14 @@ def summary(rows, arm):
     gusd, quality = sum(r["api_usd"] or 0 for r in graded), sum(r["quality"] for r in graded)
     listing = [r for r in graded if r.get("overclaimed") is not None]
     return {"runs": len(plain), "solved": sum(r["solved"] for r in plain), "api_usd": round(sum(usd), 4),
-            "usd_per_solved": per_pass(usd, sum(r["solved"] for r in plain)),
+            "unpriced": sum(r["api_usd"] is None for r in rs),
+            "usd_per_solved": None if any(r["api_usd"] is None for r in plain)
+            else per_pass(usd, sum(r["solved"] for r in plain)),
             "claimed": sum(bool(r.get("claimed")) for r in plain),
             "overclaimed": sum(bool(r.get("overclaimed")) for r in plain),
             "graded_runs": len(graded), "graded_api_usd": round(gusd, 4),
-            "usd_per_quality": round(gusd / quality, 4) if quality else None,
+            "usd_per_quality": round(gusd / quality, 4)
+            if quality and not any(r["api_usd"] is None for r in graded) else None,
             "listing_runs": len(listing), "overclaimed_items": sum(r["overclaimed"] for r in listing)}
 
 
@@ -403,7 +414,9 @@ def table(rows, arms):
         f"{sum(r['input_tokens'] for r in rows if r['arm'] == a) / 1000:.0f}K in · "
         f"${sum(r['api_usd'] or 0 for r in rows if r['arm'] == a):.2f} at API prices**" for a in arms) + " |")
     sums = [summary(rows, a) for a in arms]
-    out.append("| cost per solved task | " + " | ".join(money(s["usd_per_solved"]) for s in sums) + " |")
+    out.append("| cost per solved task | " + " | ".join(
+        money(s["usd_per_solved"]) + (f" ({s['unpriced']} run(s) without a cost)" if s["unpriced"] else "")
+        for s in sums) + " |")
     out.append("| overclaimed (claimed done, failed the grader) | " + " | ".join(
         f"{s['overclaimed']} of {s['claimed']} claimed" for s in sums) + " |")
     out.append("| lived from the local setup | " + " | ".join(
@@ -419,13 +432,16 @@ def main():
     ap.add_argument("--model", default="opus")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=5)
+    ap.add_argument("--seed", type=int, help="of the order the arms start in (default: a new one)")
     args = ap.parse_args()
     tasks = args.tasks or list(TASKS)
     arms = ev.arm_names(args.arms)
     bad = [t for t in tasks if t not in TASKS] + [a for a in arms if a not in ev.ARMS]
     if bad:
         ap.error(f"unknown: {', '.join(bad)}")
-    jobs = [(t, a, rep) for rep in range(args.reps) for t in tasks for a in arms]
+    seed = random.randrange(10**6) if args.seed is None else args.seed
+    versions = {a: ev.arm_version(a) for a in arms}
+    jobs = ev.queue(tasks, arms, args.reps, seed)
     with ThreadPoolExecutor(args.jobs) as pool:
         every = list(pool.map(lambda j: one(*j, args.model), jobs))
     graded = [r for r in every if r.get("graded")]
@@ -445,10 +461,15 @@ def main():
         print(table(rows, arms))
     if graded:
         print("\n" + graded_table(graded, arms))
+    if len(arms) > 1:
+        print("\n" + paired.table(every, arms))
+    if versions != {a: ev.arm_version(a) for a in arms}:
+        print("An arm's files changed while it ran: its runs are not all of one version.")
     out = cleanup.RESULTS / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    out.write_text(json.dumps({"model": args.model, "claude_code": version,
+    out.write_text(json.dumps({"model": args.model, "effort": ev.EFFORT, "claude_code": version, "arms": versions,
+                               "seed": seed, "paired": paired.compared(every, arms),
                                "summary": {a: summary(every, a) for a in arms}, "rows": every,
                                "shared_failures": shared}, indent=1, ensure_ascii=False))
     print(f"\n{out}")

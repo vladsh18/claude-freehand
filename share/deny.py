@@ -33,6 +33,7 @@ INLINE = {"python": ("-c",), "node": ("-e", "--eval", "-p", "--print"), "deno": 
 # words that run the rest of the line as a command, with how many arguments of their own come after their options
 WRAPPERS = {"sudo": 0, "env": 0, "nohup": 0, "time": 0, "command": 0, "exec": 0, "nice": 0, "xargs": 0, "timeout": 1,
             "doas": 0, "caffeinate": 0, "stdbuf": 0, "watch": 0, "chronic": 0, "unbuffer": 0}
+KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}        # a command follows
 DEPTH = 6
 
 
@@ -85,38 +86,159 @@ def literals(code: str) -> list:
     return [s for s in out if s.strip()]
 
 
-def heredocs(text: str) -> list:
-    """(the line that starts it, its body) for each heredoc in a command."""
-    out = []
-    for m in re.finditer(HEREDOC, text, re.S | re.M):
-        out.append((m.group(1), m.group(4)))
-    return out
+PLAIN = re.compile(r"[^\\'\"#$()<;&|\n}\]]+")               # nothing in it matters to scan()
+DELIMITER = re.compile(r"(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s'\"\\;&|()<>])+)")
+BLOCK_ENDS = {"done", "}", "fi", "esac"}                   # a heredoc after one goes to a command inside the block
 
 
-# its first group stays on one line: read on, it took the lines before a heredoc for part of it (a denied command there
-# went unseen) and, from each line of a long command, searched the rest
-HEREDOC = r"^([^\n]*?)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\2[^\n]*\n(.*?)^\s*\3\s*$"
+def scan(text: str) -> tuple:
+    """A command line as the shell reads it: without its continued lines, comments and heredoc bodies; its heredocs
+    and here-strings, as (the commands that may read it, its body); and what is in each $(...). Quotes are followed,
+    since a << in quotes, arithmetic, ${...} or a comment starts no heredoc: taking one for a heredoc would hide the
+    lines after it. When in doubt the lines stay in the text, where they are checked as commands."""
+    out, size, i, last = [], 0, 0, ""                      # last: the last character put that is not a space
+    frames = ["top"]                                       # what is open: ( or $( , (( , " , ${ , "${ , $[
+    opened, inside = [], []                                # where each open $( began (else None), and what they held
+    breaks, waiting, found = [0], [], []                   # where commands end; heredocs to be read, and read
+
+    def put(piece):
+        nonlocal size, last
+        out.append(piece)
+        size += len(piece)
+        last = piece.rstrip()[-1:] or last
+
+    def close():
+        began = opened.pop()
+        frames.pop()
+        if began is not None:
+            inside.append("".join(out)[began:])
+
+    while i < len(text):
+        c, quoted = text[i], frames[-1] == '"'
+        if c == "\\":
+            if text[i + 1:i + 2] != "\n":
+                put(text[i:i + 2])
+            i += 2
+        elif c == '"':
+            if quoted:
+                close()
+            else:
+                frames.append('"')
+                opened.append(None)
+            put(c)
+            i += 1
+        elif text.startswith("${", i) or (text.startswith("$[", i) and not quoted):
+            frames.append('"${' if c + text[i + 1] == "${" and frames[-1] in ('"', '"${') else text[i:i + 2])
+            opened.append(None)
+            put(text[i:i + 2])
+            i += 2
+        elif (c == "}" and frames[-1].endswith("${")) or (c == "]" and frames[-1] == "$["):
+            close()
+            put(c)
+            i += 1
+        elif text.startswith("$(", i) or (c == "(" and not quoted):
+            put("$(" if c == "$" else "(")
+            i += 2 if c == "$" else 1
+            arithmetic = frames[-1] == "((" or text.startswith("(", i)
+            frames.append("((" if arithmetic else "(")
+            opened.append(size if c == "$" and not arithmetic else None)
+        elif quoted:
+            put(c)
+            i += 1
+        elif c == "'" and frames[-1] != '"${':              # in "${x:-it's}" it is a letter like any other
+            end = text.find("'", i + 1)
+            if end < 0:
+                frames.append("'")
+            end = len(text) if end < 0 else end + 1
+            put(text[i:end])
+            i = end
+        elif c == "#" and frames[-1] in ("top", "(") and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif c == ")":
+            if len(frames) > 1:
+                close()
+            put(c)
+            i += 1
+        elif text.startswith("<<<", i):
+            if m := DELIMITER.match(text, i + 3):
+                found.append((size, re.sub(r"\\(.)|['\"]", r"\1", m[1] + m[2])))
+            put("<<<")
+            i += 3
+        elif (text.startswith("<<", i) and frames[-1] in ("top", "(") and (m := DELIMITER.match(text, i + 2))
+              and not re.search(r"[]}]", m[2])):               # a[1<<3]=1
+            waiting.append((size, bool(m[1]), re.sub(r"\\(.)|['\"]", r"\1", m[2])))
+            put(text[i:m.end()])
+            i = m.end()
+        elif c == "\n" and waiting:
+            put(c)
+            i += 1
+            for at, tabs, end in waiting:
+                m = re.compile(("^\t*" if tabs else "^") + re.escape(end) + "$", re.M).search(text, i)
+                if not m:                                  # no end: what follows stays in the text
+                    found.append((at, text[i:]))
+                    break
+                found.append((at, text[i:m.start()]))
+                i = m.end() + 1
+            waiting = []
+            if len(frames) == 1 and last != "|":           # a pipe goes on after the body
+                breaks.append(size)
+        else:
+            m = PLAIN.match(text, i)
+            piece = m[0] if m else c
+            put(piece)
+            i += len(piece)
+            redirected = c == "&" and (text[i - 2:i - 1] in ("<", ">", "|") or text[i:i + 1] == ">")   # 2>&1, &>, |&
+            piped = c == "|" and text[i:i + 1] != "|" and text[i - 2:i - 1] != "|"
+            if c in ";&|\n" and len(frames) == 1 and not redirected and not piped:
+                breaks.append(size)
+    line = "".join(out)
+    # Something left open, or a # that may not be a comment (it is one after (ls), not after $(ls) or an escaped space):
+    # perhaps misread, so every line of it is checked too, whatever quotes or heredoc it is in.
+    if len(frames) > 1 or re.search(r"(\)|\\[ \t;&|(])(\\\n)*#", text):
+        line += "\n" + re.sub(r"\\\n|[\\'\"]", "", text)
+    heredocs = []
+    for at, body in found:
+        start = max(b for b in breaks if b <= at)
+        end = min((b for b in breaks if b > at), default=len(line))
+        words = line[start:at].split()
+        heredocs.append((line[0 if words and words[0] in BLOCK_ENDS else start:end], body))
+    return line, heredocs, inside
+
+
+def readers(command: str) -> tuple:
+    """(the shell, the interpreter) that may read a heredoc given to this command: any it names, as `sudo -u me bash`,
+    `cat <<EOF | sh` and `bash -c "$(cat <<EOF` do, but for the files it writes to. A heredoc no command is seen to
+    read counts as a shell's."""
+    words = re.findall(r"[\w./+-]+", re.sub(r"<<-?\s*\S+|\d*>+[|&]?\s*\S+", " ", command))
+    if not words:
+        return "a shell", None
+    names = [os.path.basename(w) for w in words]
+    shell = next((n for n in names if n in SHELLS or n == "eval"), None)
+    if not shell and words[0] in (".", "source"):
+        shell = words[0]
+    return shell, next((n for n in names if interpreter(n)), None)
 
 
 def simple_commands(text: str) -> list:
-    """The words of each simple command in a command line, split at ; & | && || ( ) and new lines; heredoc bodies,
-    which are data, left out."""
-    text = re.sub(HEREDOC, lambda m: m.group(0).split("\n", 1)[0], text, flags=re.S | re.M)
+    """The words of each simple command in a command line, split at ; & | && || ( ) and new lines."""
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
-        lex.commenters = "#"
+        lex.commenters = ""                                # scan() took them out; shlex would drop the new line too
         tokens = list(lex)
     except ValueError:                                     # unbalanced quotes: what words there are
-        tokens = text.split()
+        tokens = re.findall(r"[;&|()<>\n]+|[^\s;&|()<>]+", re.sub(r"[\\'\"]", "", text))
     out, words, target = [], [], False
     for t in tokens:
-        if t and set(t) <= set(";&|()\n"):
-            out.append(words)
-            words, target = [], False
-        elif t and set(t) <= set("<>&"):                   # a redirection: its target is not a word of the command
-            target = True
+        if t and set(t) <= set(";&|()<>\n"):               # one token for signs side by side, as in `;>f rm x`
+            if set(t) & set(";|()\n") or t == "&" or t.startswith("&&"):
+                out.append(words)
+                words = []
+            elif len(words) == 1 and words[0].isdigit():   # the 2 of a 2>f that comes before the command
+                words = []
+            target = t[-1] in "<>" or t in (">&", "<&")    # a redirection: its target is not a word of the command
         elif target:
             target = False
         else:
@@ -129,22 +251,21 @@ def check(text: str, deny: list, depth: int = 0, via: str = "") -> tuple | None:
     """(rule, the command it matched, how it was run) for the first denied command in text, else None."""
     if depth > DEPTH or not text.strip():
         return None
-    for start, body in heredocs(text):
-        words = start.split()
-        first = os.path.basename(words[0]) if words else ""
-        if first in SHELLS:
-            hit = check(body, deny, depth + 1, f"a heredoc fed to {first}")
-        elif first and interpreter(first):
-            hit = code(body, deny, depth, f"a heredoc fed to {first}")
-        else:
-            hit = None
+    line, heredocs, inside = scan(text)
+    for command, body in heredocs:
+        shell, language = readers(command)
+        hit = check(body, deny, depth + 1, f"a heredoc fed to {shell}") if shell else None
+        if not hit and language:
+            hit = code(body, deny, depth, f"a heredoc fed to {language}")
         if hit:
             return hit
-    for found in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
-        hit = check(found[0] or found[1], deny, depth + 1, "command substitution")
+    for found in [*inside, *(a or b for a, b in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text))]:
+        hit = check(found, deny, depth + 1, "command substitution")
         if hit:
             return hit
-    for words in simple_commands(text):
+    # read again without what can come right before a command: `true`rm x, ${x#; }rm x, a[1<<3]=1 rm x
+    bare = re.sub(r"`[^`]*`|\$\{[^}\n]*\}", "", re.sub(r"\b[A-Za-z_]\w*\[[^]\n]*\]\+?=", "a=", line))
+    for words in (ws for each in dict.fromkeys((line, bare)) for ws in simple_commands(each)):
         hit = words_check(words, deny, depth, via)
         if hit:
             return hit
@@ -160,7 +281,7 @@ def code(text: str, deny: list, depth: int, via: str) -> tuple | None:
 
 
 def words_check(words: list, deny: list, depth: int, via: str) -> tuple | None:
-    while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0], re.S):      # FOO=1 cmd
+    while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S)):      # FOO=1 cmd
         words = words[1:]
     if not words:
         return None

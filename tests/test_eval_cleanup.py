@@ -18,20 +18,32 @@ SID = "11111111-2222-3333-4444-555555555555"
 OTHER = "99999999-8888-7777-6666-555555555555"
 
 
+def all_elsewhere(tmp):
+    """Every place cleanup removes from, put in tmp. All of them or none: with only the registry here, sweep() takes
+    each eval running on this machine for a killed one, and deletes its transcripts."""
+    saved = {name: getattr(cleanup, name) for name in ("CLAUDE", "PROJECTS", "REGISTRY", "SCRATCH", "SNAPSHOTS")}
+    cleanup.CLAUDE = tmp / "claude"
+    cleanup.PROJECTS = cleanup.CLAUDE / "projects"
+    cleanup.REGISTRY = tmp / "registry"
+    cleanup.SCRATCH = tmp / "scratch"
+    cleanup.SNAPSHOTS = tmp / "snapshots"
+    return saved
+
+
+def put_back(saved):
+    for name, value in saved.items():
+        setattr(cleanup, name, value)
+
+
 class Footprint(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.saved = cleanup.CLAUDE, cleanup.PROJECTS, cleanup.REGISTRY, cleanup.SCRATCH, cleanup.SNAPSHOTS
-        cleanup.SNAPSHOTS = self.tmp / "snapshots"
-        cleanup.CLAUDE = self.tmp / "claude"
-        cleanup.PROJECTS = cleanup.CLAUDE / "projects"
-        cleanup.REGISTRY = self.tmp / "registry"
-        cleanup.SCRATCH = self.tmp / "scratch"
+        self.saved = all_elsewhere(self.tmp)
         for d in (cleanup.PROJECTS, cleanup.CLAUDE / "session-env", cleanup.SCRATCH):
             d.mkdir(parents=True)
 
     def tearDown(self):
-        cleanup.CLAUDE, cleanup.PROJECTS, cleanup.REGISTRY, cleanup.SCRATCH, cleanup.SNAPSHOTS = self.saved
+        put_back(self.saved)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_undo_stores_of_its_folders_go(self):
@@ -138,8 +150,7 @@ def git(repo, *args):
 class Worktrees(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
-        self.saved = cleanup.REGISTRY
-        cleanup.REGISTRY = self.tmp / "registry"
+        self.saved = all_elsewhere(self.tmp)
         self.repo = self.tmp / "app"
         (self.repo / "src").mkdir(parents=True)
         (self.repo / "src" / "main.py").write_text("print(1)\n")
@@ -155,7 +166,7 @@ class Worktrees(unittest.TestCase):
         self.run_ = cleanup.Run(self.tmp / "cf-project-app").register()
 
     def tearDown(self):
-        cleanup.REGISTRY = self.saved
+        put_back(self.saved)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make(self, name="w"):

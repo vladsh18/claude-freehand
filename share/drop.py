@@ -17,7 +17,7 @@ PARAGRAPHS = {                       # name: a pattern for how the paragraph sta
     "ending": E("When the task is done, reply without calling a tool"),
     "today": E("Today: "),
     "workers": r"`\S*claude-freehand -p",
-    "handoff": E("Your conversation is recorded in"),
+    "recorded": E("Your conversation is recorded in"),
     "logs": E("This run's log is in"),
     "env": E("Environment variables whose names match"),
     "progress": E("The person sees your commands"),
@@ -28,6 +28,9 @@ PHRASES = {                          # name: a pattern for the words left out
     "best-effort": E(", giving it your best effort"),
     "goal": E(" Your goal is to complete the task as efficiently and accurately as possible, giving it your best "
               "effort."),
+    "handoff": E(" To go on with a smaller one, write the message you want to start from to "
+                 "$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this "
+                 "same prompt, whose conversation is that message alone; the file of this one stays where it is."),
     "time-left": E(" When a headless run that no other run started ends a session with more than two minutes and a "
                    "tenth of its time left, the framework resumes that session once with the time left; its next reply "
                    "without a tool call ends the run."),

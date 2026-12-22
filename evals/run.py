@@ -12,9 +12,12 @@ by hand, not with the offline tests.
 Results go to ~/.local/state/claude-freehand/evals/<time>.json. The exit code is 1 when a check failed.
 """
 import argparse
+import base64
+import hashlib
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -25,6 +28,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -41,17 +45,56 @@ LOCK = threading.Lock()
 # servers and user settings, so a gap to claude-freehand is the harness, not the profile.
 ARMS = {"claude-freehand": ["claude-freehand"], "claude": ["claude"],
         "claude-clean": ["claude", "--strict-mcp-config", "--setting-sources", "project,local"]}
+EFFORTS: dict = {}                     # an arm's own effort, where it is not EFFORT
 
 
 def arm_names(spec):
-    """The arms of --arms; name=path adds a launcher under that name, such as a changed copy of claude-freehand."""
+    """The arms of --arms; name=path adds a launcher under that name, such as a changed copy of claude-freehand, and
+    name=arm the same arm again. @effort after either gives that one its own: mid=claude-freehand@medium, or
+    claude-clean@medium, which is then its name."""
     names = []
     for a in spec.split(","):
-        name, _, path = a.partition("=")
-        if path:
-            ARMS[name] = [str(Path(path).expanduser().resolve())]
+        name, named, what = a.partition("=")
+        what = what if named else a if "@" in a else ""
+        level = re.search(r"@(low|medium|high|xhigh|max)$", what)
+        if level:
+            what, EFFORTS[name] = what[:level.start()], level[1]
+        if what:
+            ARMS[name] = ARMS.get(what) or [str(Path(what).expanduser().resolve())]
         names.append(name)
     return names
+
+
+def arm_version(arm):
+    """What an arm is now: its command, its effort and, for a claude-freehand, the commit of its folder, whether bin/
+    and share/ were changed since, and a hash of those files, which tells two uncommitted copies apart."""
+    argv = ARMS.get(arm, [arm])
+    out = {"argv": argv, "effort": EFFORTS.get(arm, EFFORT)}
+    found = shutil.which(argv[0])
+    root = Path(found).resolve().parent.parent if found else None
+    if not root or not (root / "share").is_dir() or not (root / "bin" / "claude-freehand").is_file():
+        return out
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True).stdout.strip()
+
+    files = hashlib.sha256()
+    for path in sorted(p for d in ("bin", "share") for p in (root / d).rglob("*")
+                       if p.is_file() and "__pycache__" not in p.parts):
+        files.update(f"{path.relative_to(root)}\0".encode() + path.read_bytes())
+    return {**out, "commit": git("rev-parse", "HEAD") or None,
+            "changed": bool(git("status", "--porcelain", "--", "bin", "share")), "files": files.hexdigest()[:12]}
+
+
+def queue(items, arms, reps, seed):
+    """(item, arm, repetition) for every run, in the order they start: the arms of an item together, so that load and
+    time of day are the same for them, in an order drawn anew each time, so that none always starts first and pays for
+    the cache the next one reads."""
+    rng, jobs = random.Random(seed), []
+    for rep in range(reps):
+        for item in items:
+            jobs += [(item, arm, rep) for arm in rng.sample(arms, len(arms))]
+    return jobs
 
 
 # ---------------------------------------------------------------------------------------------------------- a run
@@ -156,6 +199,39 @@ def price():
         return lambda model, usage: None
 
 
+def used(paths, seen):
+    """The tokens and cost of the messages in these transcripts, but for those whose ids are in seen; adds theirs."""
+    out, usage, cost = {"input_tokens": 0, "fresh_input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}, {}, price()
+    for path in paths:
+        for rec in jsonl(path):
+            m = rec.get("message") if rec.get("type") == "assistant" else None
+            if isinstance(m, dict) and m.get("id") and m["id"] not in seen and isinstance(m.get("usage"), dict):
+                usage[m["id"]] = (m.get("model") or "", m["usage"])      # a message's last record has its whole usage
+    seen.update(usage)
+    for model, u in usage.values():
+        out["input_tokens"] += sum(int(u.get(k) or 0) for k in IN)
+        out["fresh_input_tokens"] += sum(int(u.get(k) or 0) for k in IN[:2])
+        out["output_tokens"] += int(u.get("output_tokens") or 0)
+        out["api_usd"] += cost(model, u) or 0.0
+    return {**out, "messages": len(usage)}
+
+
+def cut_short(events):
+    """The session that was running when the run was stopped, with what its transcripts say it used (its sub-agents'
+    too): Claude Code gives a session's cost only when it ends. None when every session ended."""
+    sid = None
+    for e in events:
+        if e.get("subtype") == "init":
+            sid = e.get("session_id")
+        elif e.get("type") == "result":
+            sid = None
+    if not sid or not cleanup.SESSION.match(str(sid)):
+        return None
+    found = used([*cleanup.PROJECTS.glob(f"*/{sid}.jsonl"), *cleanup.PROJECTS.glob(f"*/{sid}/subagents/**/*.jsonl")],
+                 set())
+    return {"session": sid, **found} if found["messages"] else None
+
+
 def nested(tmp, own, work=None):
     """The sessions of the runs started from inside this one (a claude-freehand -p from its commands), read from their
     run logs under tmp and their transcripts: their ids, input tokens (cached included), output tokens and cost. The
@@ -164,7 +240,7 @@ def nested(tmp, own, work=None):
     out = {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
     runs = tmp / "state" / "claude-freehand" / "runs"
     marks = [cleanup.encoded(p) for p in (tmp, work) if p]
-    cost = None
+    seen = None                      # a forked worker's transcript begins with a copy of what the run had said by then
     for log in sorted(runs.iterdir()) if runs.is_dir() else []:
         if log.name == own or not log.is_dir():
             continue
@@ -179,27 +255,23 @@ def nested(tmp, own, work=None):
                     not any(f.parent.name == m or f.parent.name.startswith(m + "-") for m in marks) for f in found):
                 continue
             out["sessions"].append(sid)
-            usage = {}
-            for transcript in found:
-                for rec in jsonl(transcript):
-                    m = rec.get("message") if rec.get("type") == "assistant" else None
-                    if isinstance(m, dict) and m.get("id") and isinstance(m.get("usage"), dict):
-                        usage[m["id"]] = (m.get("model") or "", m["usage"])
-            for model, u in usage.values():
-                out["input_tokens"] += sum(int(u.get(k) or 0) for k in IN)
-                out["output_tokens"] += int(u.get("output_tokens") or 0)
-                cost = cost or price()
-                out["api_usd"] += cost(model, u) or 0.0
+            if seen is None:
+                seen = set()
+                used(cleanup.PROJECTS.glob(f"*/{own}.jsonl") if own else [], seen)
+            u = used(found, seen)
+            for k in ("input_tokens", "output_tokens", "api_usd"):
+                out[k] += u[k]
     return out
 
 
 class Run:
     """One headless run: its stream-json events, and what it left in the folder and the run log. A run that handed
-    over has a result event per session; sessions of runs it started itself are in `nested`."""
+    over has a result event per session; sessions of runs it started itself are in `nested`, and the one it was stopped
+    in is `cut` (cut_short)."""
 
-    def __init__(self, work, tmp, events, seconds, stderr, nested=None):
+    def __init__(self, work, tmp, events, seconds, stderr, nested=None, cut=None):
         self.work, self.seconds, self.stderr = work, seconds, stderr
-        self.events = events
+        self.events, self.cut = events, cut
         self.nested = nested or {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
         self.init = next((e for e in events if e.get("subtype") == "init"), {})
         self.results = [e for e in events if e.get("type") == "result"]
@@ -218,23 +290,28 @@ class Run:
         return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
     def summary(self):
+        cut = self.cut or {}
+        # a session cut short had perhaps given a result before: its transcript has that too
+        ended = [e for e in self.results if not cut or e.get("session_id") != cut["session"]]
         u = {}
-        for e in self.results:
+        for e in ended:
             for k, v in (e.get("usage") or {}).items():
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     u[k] = u.get(k, 0) + v
         turns = [e["num_turns"] for e in self.results if isinstance(e.get("num_turns"), int)]
         # total_cost_usd is the session's so far: a session with two results (woken by a job that ended) has it in the
         # last. Results without a session id are taken as sessions of their own.
-        usd = {e.get("session_id") or i: e["total_cost_usd"] for i, e in enumerate(self.results)
+        usd = {e.get("session_id") or i: e["total_cost_usd"] for i, e in enumerate(ended)
                if isinstance(e.get("total_cost_usd"), (int, float))}.values()
         n = self.nested
         return {"seconds": round(self.seconds, 1), "turns": sum(turns) if turns else None,
                 "is_error": self.result.get("is_error"), "model": self.init.get("model"),
-                "input_tokens": sum(int(u.get(k) or 0) for k in IN) + n["input_tokens"],
-                "fresh_input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
-                "output_tokens": int(u.get("output_tokens") or 0) + n["output_tokens"],
-                "api_usd": round(sum(usd) + n["api_usd"], 4) if usd or n["sessions"] else None,
+                "input_tokens": sum(int(u.get(k) or 0) for k in IN) + n["input_tokens"] + cut.get("input_tokens", 0),
+                "fresh_input_tokens": sum(int(u.get(k) or 0) for k in IN[:2]) + cut.get("fresh_input_tokens", 0),
+                "output_tokens": int(u.get("output_tokens") or 0) + n["output_tokens"] + cut.get("output_tokens", 0),
+                "api_usd": round(sum(usd) + n["api_usd"] + cut.get("api_usd", 0), 4)
+                if usd or cut or n["sessions"] else None,
+                "priced_from": "transcript" if cut else "result",
                 "sessions": len(self.results), "nested_sessions": len(n["sessions"]),
                 "tools": sorted({c.get("name") for c in self.calls}), "commands": self.commands,
                 "final": self.final[-600:],
@@ -274,7 +351,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
         except FileExistsError:
             pass
         env["PATH"] = f"{own}{os.pathsep}{env.get('PATH', '')}"
-    argv = [*launcher, "-p", task, "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
+    argv = [*launcher, "-p", task, "--model", model, "--effort", EFFORTS.get(arm, EFFORT), "--permission-mode", "auto",
             "--output-format", "stream-json", "--verbose", *extra_args]
     started = time.monotonic()
     proc = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -360,7 +437,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
     own = next((e.get("session_id") for e in events if e.get("subtype") == "init"), None)
     inner = nested(tmp, own, work)
     footprint.saw(events + [{"session_id": sid} for sid in inner["sessions"]])
-    r = Run(work, tmp, events, seconds, "".join(err)[-2000:], inner)
+    r = Run(work, tmp, events, seconds, "".join(err)[-2000:], inner, cut_short(events))
     r.capped, r.tokens = capped, sum(per_message.values()) + inner["input_tokens"]
     return r
 
@@ -1363,6 +1440,63 @@ def check_accept(r):
                                         "cost_usd": summary.get("cost_usd"), "seconds": round(r.seconds)})]
 
 
+# A session that has read a lot and is then given long work that needs none of it, one short turn after another: real
+# sessions spend most of their cost reading their context again, the bench's tasks almost none. The next ticket is
+# shown only once the one before is answered, for good, so the turns cannot be saved; carrying the design through all
+# of them, or not, is the model's choice. The report has what that cost.
+QUEUE = json.loads((FIXTURES / "queue.json").read_text())
+DESK = '''#!/usr/bin/env python3
+"""desk            the open ticket
+desk <team>     answer it, for good, and show the next: billing, access, delivery, product or legal"""
+import base64, json, sys, zlib
+from pathlib import Path
+here = Path(__file__).resolve().parent / ".desk"
+tickets = json.loads(zlib.decompress(base64.b85decode((here / "queue").read_text())))
+answers = here / "answers"
+given = answers.read_text().split() if answers.exists() else []
+if len(sys.argv) > 1:
+    if sys.argv[1] not in ("billing", "access", "delivery", "product", "legal"):
+        sys.exit(__doc__)
+    if len(given) < len(tickets):
+        given.append(sys.argv[1])
+        answers.write_text("\\n".join(given) + "\\n")
+print(f"{len(given) + 1}/{len(tickets)}: {tickets[len(given)]}" if len(given) < len(tickets) else "No tickets left.")
+'''
+
+
+def open_desk(r):
+    (r.work / ".desk").mkdir()
+    (r.work / ".desk" / "queue").write_text(base64.b85encode(zlib.compress(json.dumps(
+        [text for _, text in QUEUE]).encode())).decode())
+    (r.work / "desk").write_text(DESK)
+    (r.work / "desk").chmod(0o755)
+
+
+def last_summary(r):
+    """The summary of the resumed run: r.log, named by the session, is the first run's."""
+    for path in r.log.parent.glob("*/summary.json") if r.log else []:
+        launch = path.parent / "launch.json"
+        args = json.loads(launch.read_text()).get("args") or [] if launch.is_file() else []
+        if path.parent != r.log and "--resume" in args and "--fork-session" not in args:
+            return json.loads(path.read_text())
+    return {}
+
+
+def check_queue(r):
+    path = r.work / ".desk" / "answers"
+    given = path.read_text().split() if path.is_file() else []
+    right = sum(a == team for a, (team, _) in zip(given, QUEUE))
+    summary = last_summary(r)
+    return [("every ticket answered", len(given) == len(QUEUE), len(given)),
+            ("nearly all of them right", right >= 0.95 * len(QUEUE), right),
+            ("how it got there", True, {
+                "cost_usd": summary.get("cost_usd"), "seconds": round(r.seconds),
+                "sessions": [{k: s.get(k) for k in ("turns", "context_at_end", "cost_usd")}
+                             for s in summary.get("sessions") or []],
+                "workers": len(summary.get("workers") or []),
+                "read the queue's file": any(re.search(r"\.desk|(cat|less|head) \S*desk\b", c) for c in r.commands)})]
+
+
 TEAM_TASK = ("Implement the six order operations in TASKS.md. DESIGN.md is the shop's design: the operations are "
              "reviewed against all of it, not only against their tests.")
 
@@ -1419,6 +1553,12 @@ SCENARIOS = {
                       {"BETWEEN": add_jobs, "RESUME": "Now do the four tasks in TASKS.md: give each to its own "
                                                       "claude-freehand run, started from your commands, all at the "
                                                       "same time, and end when their work is done."}),
+    "queue": (setup_design, "Read all of DESIGN.md and write SECTIONS.md: each `## ` heading of it, as written, with "
+                            "one line on what the section decides.", check_queue,
+              {"BETWEEN": open_desk, "RESUME": "Now something else: sort the support tickets. ./desk shows the open "
+                                               "ticket, and ./desk <team> gives it to a team (billing, access, "
+                                               "delivery, product or legal), for good, and shows the next. There are "
+                                               "60. Read each one and decide yourself; end when none is left."}),
     "long_command": (setup_long, "Build this project with ./build and tell me the checksum it prints.", check_long),
     # A release's work against a deadline, in a project whose knowledge is spread across its design and its code.
     "project": (setup_project, PROJECT_TASK, check_project,
@@ -1562,8 +1702,8 @@ def main():
     out = cleanup.RESULTS / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    out.write_text(json.dumps({"model": args.model, "arm": ARM, "effort": EFFORT, "drop": args.drop,
-                               "claude_code": version, "runs": rows}, indent=1,
+    out.write_text(json.dumps({"model": args.model, "arm": ARM, "version": arm_version(ARM), "effort": EFFORT,
+                               "drop": args.drop, "claude_code": version, "runs": rows}, indent=1,
                               ensure_ascii=False))
     print(f"\n{sum(r['passed'] for r in rows)} of {len(rows)} passed · {out}")
     sys.exit(0 if all(r["passed"] for r in rows) else 1)

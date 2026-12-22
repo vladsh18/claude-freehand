@@ -26,6 +26,8 @@ if os.environ.get("FAKE_SPAWN"):
 if os.environ.get("FAKE_ENV"):
     json.dump({k: os.environ.get(k) for k in ("CLAUDE_FREEHAND_USER_SETTINGS", "CLAUDE_FREEHAND_USER_SKILLS")},
               open(os.environ["FAKE_ENV"], "w"))
+if os.environ.get("FAKE_INIT"):
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": os.environ["FAKE_INIT"]}))
 for i in range(int(os.environ.get("FAKE_MESSAGES", "1"))):
     print(json.dumps({"type": "assistant", "message": {"id": f"m{i}", "content": [],
                       "usage": {"input_tokens": 10,
@@ -137,6 +139,51 @@ class Caps(unittest.TestCase):
             return {"type": "result", "session_id": sid, "num_turns": 1, "usage": {}, "total_cost_usd": usd}
         r = run.Run(self.tmp, self.tmp, [result("a", 1.0), result("a", 1.5), result("b", 0.25)], 1, "")
         self.assertEqual(r.summary()["api_usd"], 1.75)
+
+    def transcripts(self, files):
+        """Transcripts of runs in self.tmp: {path under its folder: [(message id, usage)]}."""
+        saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, self.tmp / "projects"
+        self.addCleanup(setattr, run.cleanup, "PROJECTS", saved)
+        for name, messages in files.items():
+            path = run.cleanup.PROJECTS / run.cleanup.encoded(self.tmp) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps({"type": "assistant", "message": {
+                "id": i, "model": "claude-opus-5-5", "usage": u}}) + "\n" for i, u in messages))
+
+    def test_a_run_stopped_at_its_cap_is_priced_from_its_transcripts(self):
+        sid, u = "11111111-2222-3333-4444-555555555555", {"input_tokens": 1000, "output_tokens": 500}
+        self.transcripts({f"{sid}.jsonl": [("m1", u), ("m1", u), ("m2", u)],
+                          f"{sid}/subagents/agent-1.jsonl": [("s1", u)]})
+        r = self.run_fake(1.5, 0, FAKE_STALL=1, FAKE_INIT=sid)
+        self.assertTrue(r.capped.startswith("time cap"))
+        s = r.summary()
+        self.assertEqual((s["input_tokens"], s["output_tokens"], s["priced_from"]), (3000, 1500, "transcript"))
+        self.assertAlmostEqual(s["api_usd"], 3 * run.price()("claude-opus-5-5", u), places=4)
+
+    def test_a_run_that_finished_keeps_the_cost_it_was_given(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        self.transcripts({f"{sid}.jsonl": [("m1", {"input_tokens": 9_000_000})]})
+        self.assertIsNone(run.cut_short([{"subtype": "init", "session_id": sid},
+                                         {"type": "result", "session_id": sid, "total_cost_usd": 1.0}]))
+
+    def test_an_earlier_result_of_a_session_cut_short_is_not_added_to_its_transcript(self):
+        sid, u = "11111111-2222-3333-4444-555555555555", {"input_tokens": 1000, "output_tokens": 500}
+        self.transcripts({f"{sid}.jsonl": [("m1", u), ("m2", u)]})
+        events = [{"subtype": "init", "session_id": sid},
+                  {"type": "result", "session_id": sid, "num_turns": 1, "total_cost_usd": 5.0, "usage": u},
+                  {"subtype": "init", "session_id": sid}]
+        s = run.Run(self.tmp, self.tmp, events, 1, "", None, run.cut_short(events)).summary()
+        self.assertEqual(s["input_tokens"], 2000)
+        self.assertAlmostEqual(s["api_usd"], 2 * run.price()("claude-opus-5-5", u), places=4)
+
+    def test_what_a_forked_worker_inherited_is_not_counted_again(self):
+        own, fork = "11111111-2222-3333-4444-555555555555", "22222222-2222-3333-4444-555555555555"
+        u = {"input_tokens": 1000, "output_tokens": 500}
+        self.transcripts({f"{own}.jsonl": [("m1", u)], f"{fork}.jsonl": [("m1", u), ("f1", u)]})
+        log = self.tmp / "state" / "claude-freehand" / "runs" / fork
+        log.mkdir(parents=True)
+        (log / "launch.json").write_text(json.dumps({"session_id": fork}))
+        self.assertEqual(run.nested(self.tmp, own)["input_tokens"], 1000)
 
     def test_its_own_session_resumed_is_not_counted_again(self):
         sid = "11111111-2222-3333-4444-555555555555"

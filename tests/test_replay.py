@@ -21,10 +21,14 @@ import replay   # noqa: E402
 # A fake agent: "fix" in the task writes fixed.txt; it records what the work tree held when it started, and ends with
 # a result that costs $0.50 and says it is done.
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 task = sys.argv[sys.argv.index("-p") + 1]
 with open(os.environ["FAKE_SEEN"], "a") as f:
-    f.write(json.dumps({"task": task, "files": sorted(os.listdir("."))}) + "\n")
+    log = subprocess.run(["git", "log", "--all", "--format=%s"], capture_output=True, text=True).stdout.split()
+    later = subprocess.run(["git", "cat-file", "-e", os.environ.get("FAKE_LATER", "")], capture_output=True).returncode
+    config = open(".git/config").read() if os.path.isdir(".git") else open(".git").read()
+    f.write(json.dumps({"task": task, "files": sorted(os.listdir(".")), "log": log, "later": later == 0,
+                        "origin": os.environ["FAKE_REPO"] in config}) + "\n")
 if "fix" in task:
     open("fixed.txt", "w").write("ok\n")
 print(json.dumps({"type": "system", "subtype": "init", "session_id": "not-a-session", "model": "fake"}))
@@ -67,6 +71,7 @@ class Replay(unittest.TestCase):
         (self.repo / "later.txt").write_text("the change being replayed\n")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "later")
+        os.environ.update({"FAKE_LATER": git(self.repo, "rev-parse", "HEAD"), "FAKE_REPO": str(self.repo)})
 
     def tearDown(self):
         (cleanup.CLAUDE, cleanup.PROJECTS, cleanup.REGISTRY, cleanup.SCRATCH, cleanup.SNAPSHOTS, cleanup.RESULTS,
@@ -114,6 +119,26 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(git(self.repo, "worktree", "list").splitlines()), 1)
         self.assertEqual(list(cleanup.REGISTRY.glob("*.json")), [])
         self.assertEqual(list(Path(tempfile.gettempdir()).glob("cf-replay-fake-*")), [])
+
+    def test_the_later_change_cannot_be_read_from_the_work_folder(self):
+        (self.repo / ".gitignore").write_text("*.dat\n")                       # tracked, though now ignored
+        (self.repo / "kept.dat").write_text("1\n")
+        git(self.repo, "checkout", "-q", "--detach", self.start)
+        git(self.repo, "add", "-f", ".gitignore", "kept.dat")
+        git(self.repo, "commit", "-qm", "second")
+        path = self.cases([{"repo": str(self.repo), "commit": git(self.repo, "rev-parse", "HEAD"), "brief": "look",
+                            "probe": "test -z \"$(git status --porcelain)\""}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = replay.main(["--cases", str(path), "--arms", f"fake={self.tmp / 'bin' / 'fake-agent'}"])
+        self.assertTrue(rows[0].get("passed"), rows)                           # a clean work folder
+        seen = json.loads(self.seen.read_text())
+        self.assertEqual(seen["log"], ["second", "start"])                     # its past, as the person had it
+        self.assertEqual((seen["later"], seen["origin"]), (False, False))
+        self.assertIn("kept.dat", seen["files"])
+
+    def test_a_run_that_reads_the_source_repository_is_told(self):
+        self.assertEqual(replay.peeked([f"cat {self.repo}/later.txt", "ls"], self.repo), [f"cat {self.repo}/later.txt"])
+        self.assertEqual(replay.peeked([f"ls {self.repo}-other"], self.repo), [])
 
     def test_a_cases_file_inside_a_repository_is_refused(self):
         path = self.cases([{"repo": str(self.repo), "commit": self.start, "brief": "fix it", "probe": "true"}],

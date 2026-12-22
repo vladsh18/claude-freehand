@@ -44,8 +44,17 @@ class Meter(Sandbox):
             json.dumps({"type": "user", "timestamp": start, "message": {"content": "task"}}),
             assistant("m1", "c1", 0, 0, 0, 50_000, start, model="claude-opus-5-5")]) + "\n")
         line = self.line(self.meter(t, "c1"))
-        self.assertTrue(line.startswith("[meter] turn 1 · context 50.0K of 1M · $1.00 · 3"), line)
+        self.assertTrue(line.startswith("[meter] turn 1 · context 50.0K of 1M, $0.010 to read it again each turn · "
+                                        "$1.00 · 3"), line)
         self.assertNotIn("session in", line)
+
+    def test_what_a_turn_pays_for_the_context_is_the_latest_requests(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            assistant("m1", "c1", 0, 150_000, 0, 0, start, model="claude-opus-5-6"),
+            assistant("m2", "c2", 0, 40_000, 150_000, 10_000, start, model="claude-opus-5-6")]) + "\n")
+        self.assertIn(" · context 200.0K of 1M, $0.040 to read it again each turn · ", self.line(self.meter(t, "c2")))
 
     def test_knows_the_prices_of_opus_5_6(self):
         start = datetime.now(timezone.utc).isoformat()

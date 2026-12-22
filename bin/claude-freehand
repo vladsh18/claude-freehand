@@ -283,10 +283,7 @@ export CLAUDE_FREEHAND_AWAKE_BASE="$("$py" "$root/share/family.py" awake-base)"
 prompt+=$'\n\n'"Your conversation is recorded in "
 prompt+="${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
 prompt+="one JSON object per line. \`$launcher --history <words>\` prints, newest first, the messages of the "
-prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line. "
-prompt+="To go on with a smaller context, write the message you want to start from to "
-prompt+="\$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this same "
-prompt+="prompt, whose conversation is that message alone. The old session's file stays where it is."
+prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line."
 if [ "${CLAUDE_FREEHAND_LOG:-1}" != 0 ]; then
   runs="${XDG_STATE_HOME:-$HOME/.local/state}/claude-freehand/runs"
   mkdir -p "$runs"
@@ -390,6 +387,8 @@ export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISA
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # The model sets how long a command may run, up to 24 hours (Freehand's ceiling); Claude Code waits that long for it.
 export TMPDIR="${TMPDIR:-/tmp}" MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT-90000000}"
+# A command says nothing until it ends, and Claude Code gives up on a call silent for 30 minutes; 0: it does not.
+export CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT="${CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT-0}"
 if [ -n "$log" ]; then
   printf '%s\n' "$prompt" > "$log/prompt.txt"
   # the settings without the values of their env, which may hold keys

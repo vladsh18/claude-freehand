@@ -636,7 +636,8 @@ def wait(run_dir: str, seconds: float, step: float = 1.0) -> list:
         if done:
             return name_them(run_dir, done) + [still(run_dir, table)]
         if not any(x["running"] for x in workers(run_dir, table) + jobs(run_dir, table)):
-            return [still(run_dir, table)]
+            done = ended_untold(run_dir, table)            # the last one may have ended since the look above
+            return (name_them(run_dir, done) if done else []) + [still(run_dir, table)]
         if due is not None and due < until and time.monotonic() >= due:
             return [f"the deadline passed; {still(run_dir, table)}"]
         if time.monotonic() >= until:

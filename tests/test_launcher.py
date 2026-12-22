@@ -125,6 +125,12 @@ class Launcher(Sandbox):
         self.run_launcher("-p", "task", env={"MCP_TOOL_TIMEOUT": "600000"})
         self.assertEqual(self.call()["env"]["MCP_TOOL_TIMEOUT"], "600000")
 
+    def test_a_silent_command_is_not_cut_off(self):
+        self.run_launcher("-p", "task")
+        self.assertEqual(self.call()["env"]["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], "0")          # 0: no idle limit
+        self.run_launcher("-p", "task", env={"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "600000"})
+        self.assertEqual(self.call()["env"]["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], "600000")
+
     def test_progress_updates_only_when_interactive(self):
         _, headless = self.run_launcher("-p", "task")
         self.assertEqual(self.call()["env"]["CLAUDE_FREEHAND_PROGRESS"], "0")
@@ -319,7 +325,14 @@ class Handoff(Sandbox):
     def test_prompt_tells_how(self):
         _, calls = self.launch("-p", "task")
         prompt = calls[0][calls[0].index("--system-prompt") + 1]
-        self.assertIn("write the message you want to start from to $CLAUDE_FREEHAND_RUN_DIR/handoff", prompt)
+        how = "write the message you want to start from to $CLAUDE_FREEHAND_RUN_DIR/handoff"
+        self.assertEqual(prompt.count(how), 1)
+        # Beside what a context costs: told apart from it, most runs of the scenario `queue` read on in the old one.
+        context = next(p for p in prompt.split("\n\n") if p.startswith("Your context is this conversation."))
+        self.assertIn("each turn reads all of it again, which is paid for", context)
+        self.assertIn(how, context)
+        meter = next(p for p in prompt.split("\n\n") if p.startswith("After each turn in which you run commands"))
+        self.assertIn("what each further turn pays to read that context again", meter)
 
     def test_new_session_with_the_message_and_your_flags_but_not_the_task(self):
         proc, calls = self.launch("--output-format", "json", "-p", "the task", "--add-dir", "a", "b",

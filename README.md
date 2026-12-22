@@ -18,7 +18,7 @@ Built for big projects and multi-agent setups.
 
 [Freehand](https://github.com/microsoft/FreeHand) found that frontier models do better when the harness decides less:
 a shell, a meter, and the rest left to the model. `claude-freehand` brings that to Claude Code without patching it. It
-starts the **unmodified `claude`** with a ~300-word prompt and one `bash` tool, so your sign-in (subscription
+starts the **unmodified `claude`** with a ~380-word prompt and one `bash` tool, so your sign-in (subscription
 included), slash commands, `-p` and `-c` work as always.
 
 > An independent project, not affiliated with Anthropic or Microsoft.
@@ -46,7 +46,7 @@ When a run ends, it says what it cost against Claude Code, for example:
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | Long, plus plugins, skills, memory | [~300 words](share/prompt.md) describing the runtime, no rules |
+| **Prompt** | Long, plus plugins, skills, memory | [~380 words](share/prompt.md) describing the runtime, no rules |
 | **Tools** | Dozens | One: [`bash`](share/shell.py), which also reaches MCP servers and shows images |
 | **Context** | Compacted near the limit | Never trimmed; the model hands over to a fresh session when it chooses |
 | **Feedback** | A status line for you | A meter for the model: context, cost, time left, workers, machine load |
@@ -69,6 +69,10 @@ On larger tasks, up to a repository of about 530K tokens and five agents merging
 with claude-freehand reading 1.7× to 4.4× fewer input tokens (one or two runs each):
 
 <p align="center"><img src="docs/figures/scale.svg" alt="Larger tasks, claude-freehand against fresh Claude Code, both solved all: seam (57 files): input tokens 60K against 266K, cost $0.24 against $0.38; backlog (46 files, 15 items): 98K against 374K, $0.39 against $0.58; sprawl (a ~530K-token repo, mean of 2 runs): 333K against 934K, $0.60 against $0.89; seam_split (five agents, a ~530K-token repo): 1,624K against 2,685K, $2.22 against $2.36. One or two runs each" width="100%"></p>
+
+In long sessions much of the cost is reading the conversation again. The model is told that price and how to go on in a
+fresh session: on Claude Opus 5.6, sorting 60 tickets after reading a long design cost 24% less than before it was told
+(12 runs against 14, 95% interval 12–32%), with every ticket sorted right.
 
 Per task results and the behaviour evals are in [Features](docs/features.md#measured).
 

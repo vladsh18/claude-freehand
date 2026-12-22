@@ -2,12 +2,33 @@
 
 ## Unreleased
 
+- The model knows what a long conversation costs. The prompt says that each turn reads the whole context again, and
+  right there how to go on in a fresh one; the meter gives the price: `context 107.0K of 1M, $0.021 to read it again
+  each turn`. In the new scenario `queue` (60 short tickets after reading a long design they do not need), 11 of 12
+  runs went on in a fresh session, against 5 of 14 before, and a run cost 24% less (12–32%, Claude Opus 5.6). Every
+  run of both sorted all 60 tickets right.
 - The meter's look at other runs and branches asks git nothing twice, nothing about the others that this run's changes
   cannot meet, and the rest at once. On a repository of 2,900 files with 15 runs going, a line that took 3.3 s takes
   0.9 s (median of five cases), 0.2 s before the run has changed a file; it says the same.
-- Deny rules now see the lines before a heredoc: in a command of several lines, all but the first were left out of the
-  check. Checking a long command no longer takes time that grows with its square (89 KB: 1.2 s, now 0.04 s).
+- Deny rules read a command as the shell does: quotes, comments, continued lines, `<<<` and arithmetic no longer hide
+  the lines after them, the lines before a heredoc are checked, and so is a heredoc that reaches a shell through `&&`, a
+  pipe, `env` or `sudo`, and a command after `then`, `do` or a comment. Checking a long command no longer takes time
+  that grows with its square.
+- `--wait` names a worker that ends in the moment it looks; it could say only that nothing was running.
 - The prices of Opus 5.6 are known: its runs showed no cost, and a budget had nothing to count.
+- A command that says nothing for 30 minutes is no longer abandoned: Claude Code's idle limit is off
+  (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`), so a command has the time the model gave it, up to 24 hours.
+- The evals compare arms fairly. `evals/bench.py` and `evals/replay.py` start the arms of a task together, in an order
+  drawn anew each time; compare them task by task, with a 95% interval, as well as in total (`evals/paired.py`); and
+  record each arm's commit, files and effort. An arm may have an effort of its own (`mid=claude-freehand@medium`).
+- A run stopped at its cap is priced from its transcripts; it counted as free. A forked worker's copy of its parent's
+  conversation is no longer counted again.
+- `evals/replay.py` gives each run a repository with the starting commit and its past only. It was a worktree, where
+  `git log --all` shows the change that was really made.
+- The tests no longer delete the transcripts of evals running at the same time on the machine.
+- `CLAUDE_FREEHAND_DROP`: `handoff` leaves out how to go on in a fresh session, `recorded` where conversations are
+  kept; they were one part.
+- `evals/baseline.py` takes the arm to compare by name (`--arm`).
 - `evals/run.py`: a session with two results, or resumed, is no longer counted twice in `api_usd`. No bench run had
   either. New scenario `fork_or_fresh`: work handed out late in a session, that needs nothing the session has read.
 

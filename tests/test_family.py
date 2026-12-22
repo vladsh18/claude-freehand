@@ -359,6 +359,28 @@ class Meter(Sandbox):
         named = family.named({"log": str(a)}, ["Fix the ledger rounding", "Fix the notice retries"])
         self.assertEqual(named, "“Fix the ledger rounding”")
 
+    def test_wait_names_a_worker_that_ends_while_it_looks(self):
+        run = self.tmp / "run"
+        run.mkdir()
+        busy = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        looked, untold = [], family.ended_untold
+
+        def look(*args):
+            found = untold(*args)
+            if not looked:                                             # it ends right after the first look
+                (theirs / "ended").touch()
+            looked.append(found)
+            return found
+        try:
+            theirs, _ = self.worker(run, "a brief", busy.pid, *self.wait_seen(busy.pid))
+            family.ended_untold = look
+            said = family.wait(str(run), 5, step=0.2)
+            self.assertEqual(said, ["worker ended: “a brief”, $0.00", "nothing of this run's is running now"])
+        finally:
+            family.ended_untold = untold
+            busy.kill()
+            busy.wait()
+
     def test_wait_returns_when_a_worker_ends_and_names_it(self):
         run = self.tmp / "run"
         run.mkdir()

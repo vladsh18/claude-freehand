@@ -75,7 +75,7 @@ def architecture():
     b = []
     b.append(box(20, 120, 90, 50, [("You", "b", 15)], r=25))
     b.append(box(170, 108, 170, 74, [("launcher", "b", 15), ("bin/claude-freehand", "mono muted", 12)]))
-    b.append(box(170, 232, 170, 92, [("a 300-word prompt", "b", 14), ("+ CLAUDE.md, AGENTS.md", "muted", 12),
+    b.append(box(170, 232, 170, 92, [("a 380-word prompt", "b", 14), ("+ CLAUDE.md, AGENTS.md", "muted", 12),
                                      ("+ skills, MCP servers:", "muted", 12), ("one line each", "muted", 12)]))
     b.append(box(410, 100, 190, 90, [("claude", "b mono", 16), ("the real binary,", "muted", 12),
                                      ("your sign-in", "muted", 12)], kind="key"))
@@ -114,7 +114,7 @@ def meter():
             ("............                                                   [100%]", "term-muted", False),
             ("12 passed in 0.41s", "good", False),
             ("", "term-text", False),
-            ("[meter] turn 7 · context 41.2K of 1M · $0.50 · 2m 14s",
+            ("[meter] turn 7 · context 41.2K of 1M, $0.008 to read it again each turn · $0.50 · 2m 14s",
              "accent", True)]
     y = 70
     for t, color, hi in rows:
