@@ -7,6 +7,8 @@
   each turn`. In the new scenario `queue` (60 short tickets after reading a long design they do not need), 11 of 12
   runs went on in a fresh session, against 5 of 14 before, and a run cost 24% less (12–32%, Claude Opus 5.6). Every
   run of both sorted all 60 tickets right.
+- Results on Claude Opus 5.6 in the README: about 40% less cost per task than fresh Claude Code on average, over the
+  twelve tasks of `evals/bench.py`, one run each.
 - The meter's look at other runs and branches asks git nothing twice, nothing about the others that this run's changes
   cannot meet, and the rest at once. On a repository of 2,900 files with 15 runs going, a line that took 3.3 s takes
   0.9 s (median of five cases), 0.2 s before the run has changed a file; it says the same.

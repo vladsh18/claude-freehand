@@ -171,6 +171,12 @@ of them.
 
 One run each, two for `sprawl`: a direction, not a measurement.
 
+The twelve tasks at the top of this section, on Claude Opus 5.6, effort high, Claude Code 2.1.355, one run each, against
+fresh Claude Code: less cost on every task, by 7% to 59%, about 40% on average (95% interval 31–50%), and 29% in total
+($4.24 against $5.96); 2.8× fewer input tokens in total. Both solved 9 of 9, with a mean quality of 0.93 against 0.92.
+The time per task did not differ clearly (0.88 of Claude Code's, 95% interval 0.75–1.03). The version was the one just
+before the meter gave the price of the context.
+
 A long session, on Claude Opus 5.6 (`python3 evals/run.py queue`): the agent reads a long design, then sorts 60 short
 tickets that do not need it, each shown only once the one before is answered. Told what each turn pays to read the
 conversation again, 11 of 12 runs went on in a fresh session, against 5 of 14 before; the mean run cost $1.76 against

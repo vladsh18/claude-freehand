@@ -10,7 +10,9 @@ Built for big projects and multi-agent setups.
 ![macOS | Linux](https://img.shields.io/badge/os-macOS%20%7C%20Linux-lightgrey)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-`27/27 runs solved` · `2.5× fewer input tokens` · `28% less time` · `37% less cost` than a fresh Claude Code · [measured](#measured)
+On Claude Opus 5.5: `27/27 runs solved` · `2.5× fewer input tokens` · `28% less time` · `37% less cost` than a fresh Claude Code · [measured](#measured)
+
+On Claude Opus 5.6: `about 40% less cost per task` than a fresh Claude Code, as many solved · [measured](#measured)
 
 </div>
 
@@ -65,11 +67,17 @@ claude-freehand read 2.5× fewer input tokens and took 28% less time and 37% les
 
 <p align="center"><img src="docs/figures/bench.svg" alt="Over twelve tasks, three runs each, per run: input tokens claude-freehand 1,885K, fresh Claude Code 4,782K, Claude Code with plugins 9,768K. Wall time: 1,153 s, 1,599 s, 2,588 s. API cost: $3.66, $5.77, $11.07. Pass/fail runs solved: 27, 27 and 26 of 27. Mean quality on the three graded tasks: 0.90, 0.91, 0.92" width="100%"></p>
 
+On Claude Opus 5.6, the same twelve tasks, one run each: claude-freehand cost less on every one, by about 40% per task
+on average (95% interval 31–50%) and 29% in total ($4.24 against $5.96), as the dearest tasks save less. Both solved all
+nine pass/fail tasks; mean quality on the other three was 0.93 against 0.92. These runs were made just before the model
+was told what its context costs ([below](#long-sessions)).
+
 On larger tasks, up to a repository of about 530K tokens and five agents merging their branches, both solved each one,
 with claude-freehand reading 1.7× to 4.4× fewer input tokens (one or two runs each):
 
 <p align="center"><img src="docs/figures/scale.svg" alt="Larger tasks, claude-freehand against fresh Claude Code, both solved all: seam (57 files): input tokens 60K against 266K, cost $0.24 against $0.38; backlog (46 files, 15 items): 98K against 374K, $0.39 against $0.58; sprawl (a ~530K-token repo, mean of 2 runs): 333K against 934K, $0.60 against $0.89; seam_split (five agents, a ~530K-token repo): 1,624K against 2,685K, $2.22 against $2.36. One or two runs each" width="100%"></p>
 
+<a id="long-sessions"></a>
 In long sessions much of the cost is reading the conversation again. The model is told that price and how to go on in a
 fresh session: on Claude Opus 5.6, sorting 60 tickets after reading a long design cost 24% less than before it was told
 (12 runs against 14, 95% interval 12–32%), with every ticket sorted right.
