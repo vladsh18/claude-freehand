@@ -14,7 +14,7 @@
   the lines after them, the lines before a heredoc are checked, and so is a heredoc that reaches a shell through `&&`, a
   pipe, `env` or `sudo`, and a command after `then`, `do` or a comment. So are signs with no space between them
   (`cat <<EOF|bash`), `$'…'` with its escapes, and a `$(…)` in a heredoc. Checking a long command no longer takes time
-  that grows with its square.
+  that grows with its square. A command whose check fails is refused; it ran.
 - `--wait` names a worker that ends in the moment it looks; it could say only that nothing was running.
 - The prices of Opus 5.6 are known: its runs showed no cost, and a budget had nothing to count.
 - A command that says nothing for 30 minutes is no longer abandoned: Claude Code's idle limit is off

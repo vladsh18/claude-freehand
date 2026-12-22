@@ -108,7 +108,8 @@ The rules are those of your settings, the `--settings` you pass, and `.claude/se
 `Bash(git push:*)` a prefix at a word boundary, `Bash(npm run *)` a pattern, `Bash(ls)` the whole command. A refused
 command does not run; its result begins `Permission for this action was denied. Reason: the deny rule Bash(rm:*)
 matches …` and names the command matched and how it was run (`run inside python3 -c`). `commands.log` records it,
-and `summary.json` counts it with Claude Code's refusals.
+and `summary.json` counts it with Claude Code's refusals. If the check itself fails, the command does not run either,
+and the reason says so.
 
 **Not covered**, since it is not in the command's text: a script in a file that the command runs (`python3 f.py`,
 `bash x.sh`, `make`), code built at run time (a variable's value, text decoded or joined, `getattr`), programs that

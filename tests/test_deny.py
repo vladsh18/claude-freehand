@@ -110,6 +110,11 @@ class Rules(unittest.TestCase):
             self.assertEqual(hit is not None, refused)
         self.assertLess(time.monotonic() - began, 0.3)                  # 0.8 s when each was checked in each around it
 
+    def test_any_number_of_wrappers_is_looked_through(self):
+        for command in ("command " * 2000 + "rm x", "env " * 8 + "bash -c 'rm x'"):
+            self.assertIsNotNone(deny.check(command, RULES), command[-40:])
+        self.assertIsNone(deny.check("command " * 2000 + "ls", RULES))
+
     def test_rule_forms(self):
         self.assertTrue(deny.matches("Bash(npm run *)", "npm run build"))
         self.assertFalse(deny.matches("Bash(npm run *)", "npm test"))
@@ -126,6 +131,10 @@ class Rules(unittest.TestCase):
         (repo / "sub" / ".claude" / "settings.local.json").write_text(
             json.dumps({"permissions": {"deny": ["Bash(git push:*)", "Read(./.env)"], "allow": ["Bash(ls)"]}}))
         self.assertEqual(sorted(deny.rules(str(repo / "sub"))), ["Bash(git push:*)", "Bash(rm:*)"])
+        for unreadable in (5, True, {"a": 1}, "Bash(ls)"):              # no list of rules: the others still hold
+            (repo / "sub" / ".claude" / "settings.local.json").write_text(
+                json.dumps({"permissions": {"deny": unreadable}}))
+            self.assertEqual(deny.rules(str(repo / "sub")), ["Bash(rm:*)"], unreadable)
 
 
 class InTheShell(unittest.TestCase):
@@ -149,6 +158,21 @@ class InTheShell(unittest.TestCase):
         record = {"type": "user", "message": {"content": [{"type": "tool_result", "content": inline}]}}
         self.assertEqual(summary.refusals(record),
                          ["the deny rule Bash(rm:*) matches `rm junk.txt`, run inside python3 -c"])
+
+    def test_a_command_that_cannot_be_checked_does_not_run(self):
+        (self.tmp / ".git").mkdir()
+        (self.tmp / ".claude").mkdir()
+        (self.tmp / "broken").mkdir()
+        (self.tmp / "broken" / "sitecustomize.py").write_text(          # the check fails in the server's process
+            f"import sys\nsys.path.insert(0, {str(ROOT / 'share')!r})\nimport deny\n"
+            "def check(*a, **k):\n    raise RecursionError\ndeny.check = check\n")
+        env = {"PYTHONPATH": str(self.tmp / "broken")}
+        self.assertEqual(self.serve({"command": "echo hi"}, env=env)[0][0]["text"], "hi\n[exit 0]")      # no rules
+        (self.tmp / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}}))
+        text = self.serve({"command": "touch ran"}, env=env)[0][0]["text"]
+        self.assertTrue(text.startswith("Permission for this action was denied. Reason: the deny rules could not be "
+                                        "checked against it (RecursionError)."), text)
+        self.assertFalse((self.tmp / "ran").exists())
 
 
 if __name__ == "__main__":

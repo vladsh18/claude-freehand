@@ -164,8 +164,8 @@ def call(folder: str, request: dict, env: dict) -> None:
     command, started = str(args.get("command") or ""), time.monotonic()
     try:
         why = deny.refused(folder, command)
-    except Exception:                                      # a rule that cannot be read refuses nothing
-        why = None
+    except Exception as e:                                 # not known to be allowed, so it does not run
+        why = f"the deny rules could not be checked against it ({type(e).__name__})"
     if why:     # worded as Claude Code words a refusal, so the run's summary counts it with the others
         log({"refused": why, "command": command[:500]})
         send({"jsonrpc": "2.0", "id": request["id"], "result": {"isError": True, "content": [

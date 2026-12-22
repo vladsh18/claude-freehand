@@ -57,6 +57,8 @@ def rules(folder: str) -> list:
             deny = json.loads(f.read_text(encoding="utf-8")).get("permissions", {}).get("deny") or []
         except (OSError, ValueError, AttributeError):
             continue
+        if not isinstance(deny, list):
+            continue
         found += [r for r in deny if isinstance(r, str) and re.fullmatch(r"Bash(\(.*\))?", r.strip(), re.S)
                   and r not in found]
     return found
@@ -351,20 +353,22 @@ def code(text: str, deny: list, depth: int, via: str, seen: dict) -> tuple | Non
 
 
 def words_check(words: list, deny: list, depth: int, via: str, seen: dict) -> tuple | None:
-    while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S)):      # FOO=1 cmd
-        words = words[1:]
-    if not words:
-        return None
-    first = os.path.basename(words[0])
-    line = " ".join([first, *words[1:]])
-    for rule in deny:
-        if matches(rule, line) or matches(rule, " ".join(words)):
-            return rule, line, via
-    rest = words[1:]
-    if first in WRAPPERS:
+    while True:                                            # once for the command, and for each wrapper before it
+        while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S)):  # FOO=1 cmd
+            words = words[1:]
+        if not words:
+            return None
+        first = os.path.basename(words[0])
+        line = " ".join([first, *words[1:]])
+        for rule in deny:
+            if matches(rule, line) or matches(rule, " ".join(words)):
+                return rule, line, via
+        rest = words[1:]
+        if first not in WRAPPERS:
+            break
         while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0], re.S)):
             rest = rest[1:]
-        return words_check(rest[WRAPPERS[first]:], deny, depth + 1, via or f"run through {first}", seen)
+        words, via = rest[WRAPPERS[first]:], via or f"run through {first}"
     if first == "eval":
         return check(" ".join(rest), deny, depth + 1, "eval", seen)
     if first in SHELLS:
