@@ -15,6 +15,7 @@
   pipe, `env` or `sudo`, and a command after `then`, `do` or a comment. So are signs with no space between them
   (`cat <<EOF|bash`), `$'…'` with its escapes, and a `$(…)` in a heredoc. Checking a long command no longer takes time
   that grows with its square. A command whose check fails is refused; it ran.
+  One after a wrapper's option with a value is seen (`xargs -n 1 rm`, `sudo -u bob rm`).
 - `--wait` names a worker that ends in the moment it looks; it could say only that nothing was running.
 - The prices of Opus 5.6 are known: its runs showed no cost, and a budget had nothing to count.
 - A command that says nothing for 30 minutes is no longer abandoned: Claude Code's idle limit is off

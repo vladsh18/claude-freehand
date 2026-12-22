@@ -96,7 +96,7 @@ what it runs indirectly:
 - each simple command of a line (split at `;`, `&&`, `||`, `|`, `&`, `(`, `)` and new lines), a path such as `/bin/rm`
   read as its name, `FOO=1` before it left out;
 - the command after a wrapper: `env`, `sudo`, `xargs`, `timeout N`, `nohup`, `nice`, `time`, `exec`, `command` and a
-  few more;
+  few more, its options and their values left out (`xargs -n 1 rm`, `sudo -u bob rm`);
 - a shell's command string (`bash -c`, `sh -lc`, `zsh -c`), `eval`'s arguments, `$(…)` and backticks, and a heredoc fed
   to a shell, each read as commands again, six levels deep;
 - an interpreter's inline code (`python3 -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `osascript -e` and the like,

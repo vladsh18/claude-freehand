@@ -33,6 +33,13 @@ INLINE = {"python": ("-c",), "node": ("-e", "--eval", "-p", "--print"), "deno": 
 # words that run the rest of the line as a command, with how many arguments of their own come after their options
 WRAPPERS = {"sudo": 0, "env": 0, "nohup": 0, "time": 0, "command": 0, "exec": 0, "nice": 0, "xargs": 0, "timeout": 1,
             "doas": 0, "caffeinate": 0, "stdbuf": 0, "watch": 0, "chronic": 0, "unbuffer": 0}
+# their options whose value is the next word, unless it is written with them (-n1, --max-args=1)
+VALUED = {"sudo": ("ughpCrtTDRUc",
+                   "user group host prompt close-from role type command-timeout chdir chroot other-user"),
+          "doas": ("uC", ""), "env": ("uCPSa", "unset chdir split-string argv0"), "nice": ("n", "adjustment"),
+          "xargs": ("adEIJLnPRSs", "arg-file delimiter max-args max-procs max-chars process-slot-var"),
+          "timeout": ("sk", "signal kill-after"), "exec": ("a", ""), "time": ("fo", "format output"),
+          "caffeinate": ("tw", ""), "stdbuf": ("ioe", "input output error"), "watch": ("nq", "interval equexit")}
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}        # a command follows
 DEPTH = 6
 
@@ -352,6 +359,30 @@ def code(text: str, deny: list, depth: int, via: str, seen: dict) -> tuple | Non
     return None
 
 
+def wrapped(first: str, rest: list) -> tuple:
+    """(the words of the command a wrapper runs, or the text that it has a shell or itself read as one)."""
+    short, long = VALUED.get(first, ("", ""))
+    while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0], re.S)):
+        word, rest = rest[0], rest[1:]
+        if word == "--":
+            break
+        name, given, value = word.partition("=") if word.startswith("--") else (word, "", "")
+        if word.startswith("--"):
+            takes = name[2:] in long.split()
+        elif word.startswith("-"):                         # -0n 1: the first that takes a value has the rest of them
+            at = next((i for i, c in enumerate(word) if i and c in short), 0)
+            takes, name, given = at > 0, "-" + word[at], word[at + 1:]
+            value = given
+        else:
+            continue
+        if takes and not given:
+            value, rest = "".join(rest[:1]), rest[1:]
+        if first == "env" and name in ("-S", "--split-string"):
+            return [], " ".join([value, *rest])
+    rest = rest[WRAPPERS[first]:]
+    return ([], " ".join(rest)) if first == "watch" else (rest, "")
+
+
 def words_check(words: list, deny: list, depth: int, via: str, seen: dict) -> tuple | None:
     while True:                                            # once for the command, and for each wrapper before it
         while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S)):  # FOO=1 cmd
@@ -366,9 +397,10 @@ def words_check(words: list, deny: list, depth: int, via: str, seen: dict) -> tu
         rest = words[1:]
         if first not in WRAPPERS:
             break
-        while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0], re.S)):
-            rest = rest[1:]
-        words, via = rest[WRAPPERS[first]:], via or f"run through {first}"
+        via = via or f"run through {first}"
+        words, text = wrapped(first, rest)
+        if text:
+            return check(text, deny, depth + 1, via, seen)
     if first == "eval":
         return check(" ".join(rest), deny, depth + 1, "eval", seen)
     if first in SHELLS:

@@ -115,6 +115,18 @@ class Rules(unittest.TestCase):
             self.assertIsNotNone(deny.check(command, RULES), command[-40:])
         self.assertIsNone(deny.check("command " * 2000 + "ls", RULES))
 
+    def test_a_wrapper_s_options_and_their_values_are_not_the_command(self):
+        for command in ("xargs -n 1 rm", "xargs -n1 rm", "xargs -I {} rm {}", "xargs -0 -P 4 rm", "xargs -0n 1 rm",
+                        "xargs --max-args 1 rm", "xargs --max-args=1 rm", "sudo -u bob rm x", "sudo --user bob rm x",
+                        "sudo -nu bob -- rm x", "nice -n 10 rm x", "env -u HOME A=1 rm x", "timeout -s KILL 5 rm x",
+                        "timeout -k 1 -s KILL 5 rm x", "exec -a name rm x", "time -p rm x", "stdbuf -o L rm x",
+                        "sudo -u bob xargs -n 1 bash -c 'rm x'", "watch 'ls; rm x'", "watch -n 5 'ls; rm x'",
+                        "env -S 'rm x'", "env -S'A=1 rm x'", "env --split-string='rm x'"):
+            self.assertIsNotNone(deny.check(command, RULES), command)
+        for command in ("xargs -n 1 grep rm", "xargs -I rm echo rm", "sudo -u rm ls", "timeout -s KILL 5 ls rm",
+                        "watch -n 5 'ls rm'", "env -u rm ls", "xargs -n 1", "sudo -u", "env -S", "xargs"):
+            self.assertIsNone(deny.check(command, RULES), command)
+
     def test_rule_forms(self):
         self.assertTrue(deny.matches("Bash(npm run *)", "npm run build"))
         self.assertFalse(deny.matches("Bash(npm run *)", "npm test"))
