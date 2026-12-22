@@ -43,6 +43,19 @@ REFUSED = [
     "echo $[ 1<<n ]\nrm x\nn", "a[1<<3]=1\nrm x\n3]=1", "echo \"${x:-\"a <<A \"}\"\nrm x\nA",
     "echo \"${x:-it's}\"\nrm x",
     "bash <<EOF\nrm x", "<<EOF cat | sh\nrm x\nEOF", "echo \"$(rm $(ls))\"", "cat <<EOF && rm x\nb\nEOF",
+    # signs with no space between them
+    "cat <<EOF|bash\nrm x\nEOF", "cat <<EOF|sh -s\nrm x\nEOF", "cat <<EOF 2>/dev/null|bash\nrm x\nEOF",
+    "cat <<EOF 2>&1|bash\nrm x\nEOF", "cat <<'E F'|bash\nrm x\nE F", "true&</dev/null rm x", "true&<<<a rm x",
+    "true >f&</dev/null rm x",
+    # a # in backticks ends with them, and after a continued line it is a letter
+    "echo `true #`; rm x", "echo '`' `true #`; rm x", "echo a\\\n#b; rm x", "echo a\\\n#; rm x",
+    "echo $(( $(echo 1 # it's\nrm x # it's\n) ))",
+    # $'...' has escapes, $"..." is "..."
+    "echo $'it\\'s'; rm x #'", "$'\\x72m' x", "$'\\162m' x", "r$'m' x", "$\"rm\" x",
+    # substitutions in a heredoc, which its quotes do not stop, and its end written over two lines
+    "cat <<EOF\n$(rm x; (true))\nEOF", "cat <<EOF\n'$(rm x; (true))'\nEOF", "cat <<EOF\nsay \"$(rm x; (true))\nEOF",
+    "cat <<EOF\n$(bash <<A\nrm x\nA\n)\nEOF", "cat <<EOF\na\nE\\\nOF\nrm x\nEOF", "cat <<-EOF\na\n\tE\\\nOF\nrm x\nEOF",
+    "cat <<EOF\na\\\nEOF\n'\nEOF\nrm x\n'",
 ]
 ALLOWED = [
     "ls -la", "git status && git log", "echo 'rm is a command'", "grep -rn rm src", "git commit -m 'rm old'",
@@ -54,6 +67,10 @@ ALLOWED = [
     "grep '\\n#' f; echo 'a\nrm x'",
     "echo \"it's\"; cat > f <<EOF\nrm x\nEOF",
     "cat <<A <<B\nrm x\nA\nrm y\nB\nls",
+    "echo $'a\\'b; rm x'", "echo $'a\\nrm x'", "cat > f <<'EOF'\n$(rm x; (true))\nEOF",
+    "cat > f <<EOF\n\\$(rm x; (a))\nEOF",
+    "cat > f <<EOF\nit's (one) # `date`\nrm x\nEOF\nls", "cat > f <<'EOF'\na\\\nEOF\nls", "cat <<EOF>f.sh\nrm x\nEOF",
+    "make 2>&1|tail -5",
 ]
 
 

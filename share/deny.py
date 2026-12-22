@@ -88,16 +88,44 @@ def literals(code: str) -> list:
 
 PLAIN = re.compile(r"[^\\'\"#$()<;&|\n}\]]+")               # nothing in it matters to scan()
 DELIMITER = re.compile(r"(-?)[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s'\"\\;&|()<>])+)")
+ANSI = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)            # $'...', where \' does not end it
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b"}
+LINE = re.compile(r"((?:[^\\\n]|\\.)*)(?:\n|\Z)", re.S)       # a line with those it goes on to
 BLOCK_ENDS = {"done", "}", "fi", "esac"}                   # a heredoc after one goes to a command inside the block
 
 
-def scan(text: str) -> tuple:
+def unescape(text: str) -> str:
+    """What is in $'...', as the shell reads it."""
+    def one(m):
+        s = m[1]
+        if s[0] in "xuU" and len(s) > 1:
+            return chr(min(int(s[1:], 16), 0x10FFFF))
+        return chr(int(s, 8) & 255) if s[0] in "01234567" else ESCAPES.get(s, s if s in "\\'\"?" else m[0])
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", one, text, flags=re.S)
+
+
+def body_end(text: str, i: int, end: str, tabs: bool, literal: bool) -> tuple | None:
+    """Where the heredoc body that starts at i ends, and where its last line, which is end, does. Unless its delimiter
+    was quoted (literal), a line that ends in a backslash goes on in the next, the last one too."""
+    if literal:
+        m = re.compile(("^\t*" if tabs else "^") + re.escape(end) + "$", re.M).search(text, i)
+        return m and (m.start(), m.end())
+    for m in LINE.finditer(text, i):
+        line = re.sub(r"\\(.)", lambda c: "" if c[1] == "\n" else c[0], m[1], flags=re.S)
+        if (line.lstrip("\t") if tabs else line) == end:
+            return m.start(), m.end(1)
+    return None
+
+
+def scan(text: str, body: bool = False) -> tuple:
     """A command line as the shell reads it: without its continued lines, comments and heredoc bodies; its heredocs
-    and here-strings, as (the commands that may read it, its body); and what is in each $(...). Quotes are followed,
-    since a << in quotes, arithmetic, ${...} or a comment starts no heredoc: taking one for a heredoc would hide the
-    lines after it. When in doubt the lines stay in the text, where they are checked as commands."""
+    and here-strings, as (the commands that may read it, its body, whether the shell expands it); and what is in each
+    $(...). Quotes are followed, since a << in quotes, arithmetic, ${...} or a comment starts no heredoc: taking one for
+    a heredoc would hide the lines after it. When in doubt the lines stay in the text, where they are checked as
+    commands. With body, text is a heredoc's, where only $, ` and \\ mean something."""
     out, size, i, last = [], 0, 0, ""                      # last: the last character put that is not a space
-    frames = ["top"]                                       # what is open: ( or $( , (( , " , ${ , "${ , $[
+    frames = ["<<" if body else "top"]                     # what is open: ( or $( , (( , " , ${ , "${ , $[
+    ticks = 0                                              # backticks so far: an odd number, and one is open
     opened, inside = [], []                                # where each open $( began (else None), and what they held
     breaks, waiting, found = [0], [], []                   # where commands end; heredocs to be read, and read
 
@@ -114,12 +142,12 @@ def scan(text: str) -> tuple:
             inside.append("".join(out)[began:])
 
     while i < len(text):
-        c, quoted = text[i], frames[-1] == '"'
+        c, quoted = text[i], frames[-1] in ('"', "<<")
         if c == "\\":
             if text[i + 1:i + 2] != "\n":
                 put(text[i:i + 2])
             i += 2
-        elif c == '"':
+        elif c == '"' and frames[-1] != "<<":
             if quoted:
                 close()
             else:
@@ -128,7 +156,7 @@ def scan(text: str) -> tuple:
             put(c)
             i += 1
         elif text.startswith("${", i) or (text.startswith("$[", i) and not quoted):
-            frames.append('"${' if c + text[i + 1] == "${" and frames[-1] in ('"', '"${') else text[i:i + 2])
+            frames.append('"${' if c + text[i + 1] == "${" and frames[-1] in ('"', '"${', "<<") else text[i:i + 2])
             opened.append(None)
             put(text[i:i + 2])
             i += 2
@@ -139,11 +167,17 @@ def scan(text: str) -> tuple:
         elif text.startswith("$(", i) or (c == "(" and not quoted):
             put("$(" if c == "$" else "(")
             i += 2 if c == "$" else 1
-            arithmetic = frames[-1] == "((" or text.startswith("(", i)
+            arithmetic = text.startswith("(", i) or (c == "(" and frames[-1] == "((")
             frames.append("((" if arithmetic else "(")
             opened.append(size if c == "$" and not arithmetic else None)
         elif quoted:
             put(c)
+            ticks += c == "`"
+            i += 1
+        elif c == "$" and frames[-1] != '"${' and (m := ANSI.match(text, i)):
+            put(shlex.quote(unescape(m[1])))
+            i = m.end()
+        elif text.startswith('$"', i):                     # the " is next, and means what it does without the $
             i += 1
         elif c == "'" and frames[-1] != '"${':              # in "${x:-it's}" it is a letter like any other
             end = text.find("'", i + 1)
@@ -152,9 +186,9 @@ def scan(text: str) -> tuple:
             end = len(text) if end < 0 else end + 1
             put(text[i:end])
             i = end
-        elif c == "#" and frames[-1] in ("top", "(") and (i == 0 or text[i - 1] in " \t\n;&|("):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
+        elif c == "#" and frames[-1] in ("top", "(") and (not out or out[-1][-1] in " \t\n;&|("):
+            m = re.compile("[\n`]" if ticks % 2 else "\n").search(text, i)       # in backticks it ends with them
+            i = m.start() if m else len(text)
         elif c == ")":
             if len(frames) > 1:
                 close()
@@ -162,24 +196,24 @@ def scan(text: str) -> tuple:
             i += 1
         elif text.startswith("<<<", i):
             if m := DELIMITER.match(text, i + 3):
-                found.append((size, re.sub(r"\\(.)|['\"]", r"\1", m[1] + m[2])))
+                found.append((size, re.sub(r"\\(.)|['\"]", r"\1", m[1] + m[2]), False))
             put("<<<")
             i += 3
         elif (text.startswith("<<", i) and frames[-1] in ("top", "(") and (m := DELIMITER.match(text, i + 2))
               and not re.search(r"[]}]", m[2])):               # a[1<<3]=1
-            waiting.append((size, bool(m[1]), re.sub(r"\\(.)|['\"]", r"\1", m[2])))
+            waiting.append((size, bool(m[1]), re.sub(r"\\(.)|['\"]", r"\1", m[2]), bool(re.search(r"[\\'\"]", m[2]))))
             put(text[i:m.end()])
             i = m.end()
         elif c == "\n" and waiting:
             put(c)
             i += 1
-            for at, tabs, end in waiting:
-                m = re.compile(("^\t*" if tabs else "^") + re.escape(end) + "$", re.M).search(text, i)
-                if not m:                                  # no end: what follows stays in the text
-                    found.append((at, text[i:]))
+            for at, tabs, end, literal in waiting:
+                ends = body_end(text, i, end, tabs, literal)
+                if not ends:                               # no end: what follows stays in the text
+                    found.append((at, text[i:], not literal))
                     break
-                found.append((at, text[i:m.start()]))
-                i = m.end() + 1
+                found.append((at, text[i:ends[0]], not literal))
+                i = ends[1] + 1
             waiting = []
             if len(frames) == 1 and last != "|":           # a pipe goes on after the body
                 breaks.append(size)
@@ -187,6 +221,7 @@ def scan(text: str) -> tuple:
             m = PLAIN.match(text, i)
             piece = m[0] if m else c
             put(piece)
+            ticks += piece.count("`")
             i += len(piece)
             redirected = c == "&" and (text[i - 2:i - 1] in ("<", ">", "|") or text[i:i + 1] == ">")   # 2>&1, &>, |&
             piped = c == "|" and text[i:i + 1] != "|" and text[i - 2:i - 1] != "|"
@@ -198,19 +233,22 @@ def scan(text: str) -> tuple:
     if len(frames) > 1 or re.search(r"(\)|\\[ \t;&|(])(\\\n)*#", text):
         line += "\n" + re.sub(r"\\\n|[\\'\"]", "", text)
     heredocs = []
-    for at, body in found:
+    for at, held, expands in found:
         start = max(b for b in breaks if b <= at)
         end = min((b for b in breaks if b > at), default=len(line))
         words = line[start:at].split()
-        heredocs.append((line[0 if words and words[0] in BLOCK_ENDS else start:end], body))
+        heredocs.append((line[0 if words and words[0] in BLOCK_ENDS else start:end], held, expands))
     return line, heredocs, inside
+
+
+REDIRECTED = re.compile(r"<<" + DELIMITER.pattern + r"|\d*>+[|&]?[ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s'\";&|()<>])+")
 
 
 def readers(command: str) -> tuple:
     """(the shell, the interpreter) that may read a heredoc given to this command: any it names, as `sudo -u me bash`,
     `cat <<EOF | sh` and `bash -c "$(cat <<EOF` do, but for the files it writes to. A heredoc no command is seen to
     read counts as a shell's."""
-    words = re.findall(r"[\w./+-]+", re.sub(r"<<-?\s*\S+|\d*>+[|&]?\s*\S+", " ", command))
+    words = re.findall(r"[\w./+-]+", REDIRECTED.sub(" ", command))
     if not words:
         return "a shell", None
     names = [os.path.basename(w) for w in words]
@@ -233,7 +271,7 @@ def simple_commands(text: str) -> list:
     out, words, target = [], [], False
     for t in tokens:
         if t and set(t) <= set(";&|()<>\n"):               # one token for signs side by side, as in `;>f rm x`
-            if set(t) & set(";|()\n") or t == "&" or t.startswith("&&"):
+            if set(t) & set(";|()\n") or t == "&" or t.startswith(("&&", "&<")):
                 out.append(words)
                 words = []
             elif len(words) == 1 and words[0].isdigit():   # the 2 of a 2>f that comes before the command
@@ -252,7 +290,12 @@ def check(text: str, deny: list, depth: int = 0, via: str = "") -> tuple | None:
     if depth > DEPTH or not text.strip():
         return None
     line, heredocs, inside = scan(text)
-    for command, body in heredocs:
+    for *_, held, expands in list(heredocs):              # $(...) in a heredoc runs, whatever reads the heredoc
+        if expands:
+            _, more, held_inside = scan(held, body=True)
+            heredocs += more
+            inside += held_inside
+    for command, body, _ in heredocs:
         shell, language = readers(command)
         hit = check(body, deny, depth + 1, f"a heredoc fed to {shell}") if shell else None
         if not hit and language:

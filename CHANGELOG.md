@@ -12,7 +12,8 @@
   0.9 s (median of five cases), 0.2 s before the run has changed a file; it says the same.
 - Deny rules read a command as the shell does: quotes, comments, continued lines, `<<<` and arithmetic no longer hide
   the lines after them, the lines before a heredoc are checked, and so is a heredoc that reaches a shell through `&&`, a
-  pipe, `env` or `sudo`, and a command after `then`, `do` or a comment. Checking a long command no longer takes time
+  pipe, `env` or `sudo`, and a command after `then`, `do` or a comment. So are signs with no space between them
+  (`cat <<EOF|bash`), `$'…'` with its escapes, and a `$(…)` in a heredoc. Checking a long command no longer takes time
   that grows with its square.
 - `--wait` names a worker that ends in the moment it looks; it could say only that nothing was running.
 - The prices of Opus 5.6 are known: its runs showed no cost, and a budget had nothing to count.
